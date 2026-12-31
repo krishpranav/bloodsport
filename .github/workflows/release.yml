@@ -44,13 +44,14 @@ jobs:
           path: build/bloodsport-${{ matrix.platform }}.tar.gz
           if-no-files-found: error
 
-  # The packages must work on computers that never had Blood, including older ones.
+  # The packages must work on computers that never had Blood, on other systems than they were built on.
+  # The Mac program is built on macOS 15, the oldest it runs on, and tried on the newest.
   try:
     needs: build
     strategy:
       matrix:
         include:
-          - { os: macos-14, platform: macos-arm64 }
+          - { os: macos-26, platform: macos-arm64 }
           - { os: ubuntu-22.04, platform: linux-x86_64 }
           - { os: ubuntu-22.04-arm, platform: linux-arm64 }
     runs-on: ${{ matrix.os }}

@@ -34,8 +34,8 @@ bloodsport demo
 
 The script checks the download against its published checksum, puts one program
 in `~/.local/bin`, and changes nothing else. There are builds for Macs with Apple
-silicon and for Linux on x86-64 and ARM. You need git, and an agent or two for
-real races. The demo needs no agents, accounts or tokens.
+silicon and macOS 15 or newer, and for Linux on x86-64 and ARM. You need git, and
+an agent or two for real races. The demo needs no agents, accounts or tokens.
 
 ## Race
 
