@@ -1,0 +1,115 @@
+/// Plays a recording through the same state and drawing code as a live race, at chosen moments.
+namespace bloodsport
+
+/// Time between frames of a replay.
+pub const REPLAY_FRAME_MS: u64 = 80
+/// How long a replay aims to run. Longer races are sped up to fit.
+priv const REPLAY_TARGET_MS: u64 = 45_000
+/// Stretches where nothing happens are cut to this.
+priv const MAX_IDLE_NS: u64 = 1_500_000_000
+/// Race time shown after the last thing worth seeing, in frames.
+priv const TAIL_FRAMES: u64 = 25
+
+/// Which race times to draw.
+pub struct Schedule {
+    /// Race time of each frame.
+    pub times: Vec<u64>,
+    /// How many times faster than the race it plays, idle time aside.
+    pub speed: f64,
+}
+
+/// The time of the last check result or exit, or of the last entry when there was neither.
+priv fn last_highlight(entries: Vec<Entry>) -> u64 {
+    let last = 0u64
+    for e in entries {
+        let is_highlight = match e.what {
+            .Happened { ev } => ev is .Checked { .. },
+            .Exited { .. } => true,
+            _ => false,
+        }
+        if is_highlight { last = e.at_ns }
+    }
+    if last == 0 && entries.len() > 0 { entries[entries.len() - 1].at_ns } else { last }
+}
+
+/// Plans the frames: idle time cut, the rest sped up to about 45 seconds, ending soon after the
+/// last check result.
+pub fn plan_frames(entries: Vec<Entry>) -> Schedule {
+    let end = last_highlight(entries)
+    let busy = 0u64
+    let before = 0u64
+    for e in entries {
+        if e.at_ns > end { break }
+        busy += std.num.min(e.at_ns.saturating_sub(before), MAX_IDLE_NS)
+        before = std.num.max(before, e.at_ns)
+    }
+    let frame_ns = REPLAY_FRAME_MS * NS_PER_MS
+    let step = std.num.max(frame_ns, busy / (REPLAY_TARGET_MS / REPLAY_FRAME_MS))
+    let times: Vec<u64> = [0]
+    let now = 0u64
+    // Busy time still to pass before the next frame.
+    let left = step
+    for e in entries {
+        if e.at_ns > end { break }
+        let gap = e.at_ns.saturating_sub(now)
+        if gap > MAX_IDLE_NS { now = e.at_ns - MAX_IDLE_NS }
+        while e.at_ns - std.num.min(now, e.at_ns) >= left {
+            now += left
+            times.push(now)
+            left = step
+        }
+        if e.at_ns > now {
+            left -= e.at_ns - now
+            now = e.at_ns
+        }
+    }
+    for i: u64 in 1..=TAIL_FRAMES { times.push(end + i * std.num.min(step, 4 * frame_ns)) }
+    Schedule { times, speed: step.to_f64() / frame_ns.to_f64() }
+}
+
+/// Applies one recorded change.
+priv fn replay_entry(mut a: Arena, move e: Entry) {
+    let Entry { at_ns, what } = move e
+    match move what {
+        .Happened { ev } => a.on_event(move ev, at_ns),
+        .JobStarted { slot, job } => a.race.fighters[slot].start_job(job, at_ns),
+        .Exited { slot, code } => a.agent_exited(slot, code),
+        .Seated { seat } => a.take_seat(seat, at_ns),
+    }
+    // Answers agents got from their terminal while live are already part of the recording.
+    for slot: u64 in 0..a.links.len() { a.links[slot].outbox.clear() }
+}
+
+/// A race as it was before it started, from its record.
+pub fn race_from_record(r: RaceRecord) -> Race {
+    let race = Race { id: r.id.clone(), task: r.task.clone(), check: r.check.clone(), base: r.base.clone(), fighters: [] }
+    for f in r.fighters {
+        race.fighters.push(Fighter.new(Agent { label: f.agent.clone(), slug: f.slug.clone(), program: "", args: [] }, ""))
+    }
+    race
+}
+
+/// Plays `entries` and calls `on_frame` with the screen at each of `times`.
+pub fn play_frames(record: RaceRecord, move entries: Vec<Entry>, times: Vec<u64>, on_frame: |mut Arena, mut terminal.Grid, u64|) {
+    let a = Arena.new(race_from_record(record), 120, 36)
+    let g = terminal.new_grid(120, 36)
+    let next = 0u64
+    for e in move entries {
+        while next < times.len() && times[next] < e.at_ns {
+            draw_frame(mut a, mut g, times[next])
+            on_frame(mut a, mut g, times[next])
+            next += 1
+        }
+        replay_entry(mut a, move e)
+    }
+    while next < times.len() {
+        draw_frame(mut a, mut g, times[next])
+        on_frame(mut a, mut g, times[next])
+        next += 1
+    }
+}
+
+priv fn draw_frame(mut a: Arena, mut g: terminal.Grid, now_ns: u64) {
+    if g.cols != a.cols || g.rows != a.rows { terminal.resize(mut g, a.cols, a.rows) }
+    a.draw(mut g, now_ns)
+}

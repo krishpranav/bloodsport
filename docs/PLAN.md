@@ -73,10 +73,10 @@ removed worktree can still be recovered.
 
 ### 4. Shareable replay
 
-- [ ] Records every race with timing
-- [ ] `bloodsport replay` writes one self-contained HTML file
-- [ ] Idle time cut, playback sped up, likely secrets masked
-- [ ] Lists what was masked and asks you to look before you share
+- [x] Records every race with timing
+- [x] `bloodsport replay` writes one self-contained HTML file
+- [x] Idle time cut, playback sped up, likely secrets masked
+- [x] Lists what was masked and asks you to look before you share
 
 **Done when** the replay matches the live screen cell for cell and planted
 secrets never reach the file.

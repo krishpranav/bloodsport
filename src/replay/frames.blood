@@ -1,0 +1,126 @@
+/// Turns drawn screens into the replay file's frames: only the cells that changed, as styled text.
+namespace bloodsport
+
+priv struct ReplayCell { text: str, style: u64, width: u8 }
+
+/// Builds a replay's frame list. JSON is written directly, because it is most of the file.
+pub struct FrameWriter {
+    cells: Vec<ReplayCell>,
+    cols: u64,
+    rows: u64,
+    styles: Map<terminal.Style, u64>,
+    /// `[ms,[row,col,style,text,...],...]`, comma separated.
+    pub json: std.bytes.Bytes,
+    pub count: u64,
+}
+
+pub fn FrameWriter.new() -> FrameWriter {
+    FrameWriter { cells: [], cols: 0, rows: 0, styles: Map.new(), json: std.bytes.Bytes.new(), count: 0 }
+}
+
+priv fn style_id(mut w: FrameWriter, s: terminal.Style) -> u64 {
+    if (try w.styles.get(s)) is .Ok(id) { return id }
+    let id = w.styles.len()
+    let _ = w.styles.insert(s, id)
+    id
+}
+
+priv fn cell_at(mut w: FrameWriter, g: terminal.Grid, col: u64, row: u64) -> ReplayCell {
+    let width = terminal.cell_width(g, col, row)
+    let text = terminal.cell_text(g, col, row)
+    ReplayCell { text: if width > 0 && text.is_empty() { " " } else { text }, style: style_id(mut w, terminal.cell_style(g, col, row)), width }
+}
+
+priv fn is_same(a: ReplayCell, b: ReplayCell) -> bool { a.style == b.style && a.width == b.width && a.text == b.text }
+
+priv fn is_one_char(s: str) -> bool {
+    let count = 0u64
+    for _ in std.text.chars(s) { count += 1 }
+    count == 1
+}
+
+/// Writes one run of cells in the same style. Plain text is a string; a run with wide or combined
+/// characters is a list with one entry per cell, `""` for the second half of a wide one.
+priv fn put_run(mut out: std.bytes.Bytes, cells: [ReplayCell], style: u64) {
+    let is_plain = true
+    let text = ""
+    let list: Vec<str> = []
+    for c in cells {
+        is_plain = is_plain && c.width == 1 && is_one_char(c.text)
+        text.push(c.text)
+        list.push(if c.width == 0 { "" } else { c.text.clone() })
+    }
+    out.push_str(",$style,")
+    out.push_str(if is_plain { std.json.encode(text) } else { std.json.encode(list) })
+}
+
+/// Writes the changed part of one row and remembers it. Returns whether anything changed.
+priv fn put_row(mut w: FrameWriter, g: terminal.Grid, row: u64, mut out: std.bytes.Bytes) -> bool {
+    let fresh: Vec<ReplayCell> = []
+    for col in 0..w.cols { fresh.push(cell_at(mut w, g, col, row)) }
+    let base = row * w.cols
+    let from = 0u64
+    while from < w.cols && is_same(fresh[from], w.cells[base + from]) { from += 1 }
+    if from == w.cols { return false }
+    let to = w.cols
+    while to > from && is_same(fresh[to - 1], w.cells[base + to - 1]) { to -= 1 }
+    // Never start on the second half of a wide character, nor stop before it.
+    while from > 0 && fresh[from].width == 0 { from -= 1 }
+    while to < w.cols && fresh[to].width == 0 { to += 1 }
+    out.push_str(",[$row,$from")
+    let start = from
+    while start < to {
+        let end = start + 1
+        while end < to && fresh[end].style == fresh[start].style { end += 1 }
+        put_run(mut out, fresh[start..end], fresh[start].style)
+        start = end
+    }
+    out.push_str("]")
+    for col in from..to { w.cells[base + col] = std.mem.replace(mut fresh[col], ReplayCell { text: "", style: 0, width: 0 }) }
+    true
+}
+
+/// Adds the screen `g`, shown from `at_ms` on. A new size starts from a blank screen, written as
+/// `[ms,cols,rows,...]`; a screen that didn't change adds nothing.
+pub fn FrameWriter.add(mut w: FrameWriter, g: terminal.Grid, at_ms: u64) {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[$at_ms")
+    let is_changed = g.cols != w.cols || g.rows != w.rows
+    if is_changed {
+        w.cols = g.cols
+        w.rows = g.rows
+        w.cells = []
+        for _ in 0..g.cols * g.rows { w.cells.push(ReplayCell { text: "", style: std.u64.MAX, width: 1 }) }
+        out.push_str(",${g.cols},${g.rows}")
+    }
+    for row in 0..w.rows { is_changed = put_row(mut w, g, row, mut out) || is_changed }
+    if !is_changed { return }
+    out.push_str("]")
+    if w.count > 0 { w.json.push_str(",\n") }
+    w.json.push_bytes(out)
+    w.count += 1
+}
+
+priv fn hex_of(c: terminal.Color) -> str {
+    match c {
+        .Rgb { r, g, b } => {
+            let digits = "0123456789abcdef"
+            let out = "#"
+            for v in [r, g, b] {
+                let hi = (v / 16).to_u64()
+                let lo = (v % 16).to_u64()
+                out.push(digits[hi..hi + 1])
+                out.push(digits[lo..lo + 1])
+            }
+            out
+        },
+        _ => "",
+    }
+}
+
+/// The styles as `[[foreground, background, attribute bits], ...]`, by number.
+pub fn FrameWriter.styles_json(w: FrameWriter) -> str {
+    let parts: Vec<str> = []
+    for s in w.styles.keys() { parts.push("[\"${hex_of(s.fg)}\",\"${hex_of(s.bg)}\",${s.attr.bits}]") }
+    "[${std.text.join(parts, ",")}]"
+}

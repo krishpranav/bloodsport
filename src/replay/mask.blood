@@ -1,0 +1,90 @@
+/// Hides likely secrets on a drawn screen. Working on the screen rather than on raw output catches
+/// secrets however the agent printed them: in colour, in pieces, or by moving the cursor.
+namespace bloodsport
+
+/// A line of screen text and the cell each byte came from.
+priv struct Line { bytes: Vec<u8>, cells: Vec<(u64, u64)> }
+
+/// One byte per cell in `[from, to)` of `row`: the character itself when it's plain ASCII, else 1.
+priv fn add_cells(mut l: Line, g: terminal.Grid, row: u64, from: u64, to: u64) {
+    for col in from..to {
+        let text = terminal.cell_text(g, col, row)
+        let bytes = std.bytes.of_str(text)
+        l.bytes.push(if bytes.len() == 1 { bytes[0] } else { 1 })
+        l.cells.push((col, row))
+    }
+}
+
+priv fn is_blank_at(g: terminal.Grid, col: u64, row: u64) -> bool { terminal.cell_text(g, col, row).trim().is_empty() }
+
+/// The lines to search in one area: every row, and also runs of rows that reach the right edge
+/// joined into one, because long text wraps there.
+priv fn lines_of(g: terminal.Grid, x: u64, y: u64, w: u64, h: u64) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    let row = y
+    while row < y + h {
+        let line = Line { bytes: [], cells: [] }
+        add_cells(mut line, g, row, x, x + w)
+        while row + 1 < y + h && !is_blank_at(g, x + w - 1, row) {
+            row += 1
+            add_cells(mut line, g, row, x, x + w)
+        }
+        lines.push(line)
+        row += 1
+    }
+    lines
+}
+
+/// The areas of the screen that hold separate text: each agent's terminal, then everything else.
+priv fn areas_of(a: Arena) -> Vec<(u64, u64, u64, u64)> {
+    let areas: Vec<(u64, u64, u64, u64)> = []
+    if is_too_small(a.cols, a.rows) { return areas }
+    let l = a.view.layout(a.cols, a.rows, a.panes.len())
+    for p in l.panes {
+        areas.push((p.body.x.to_u64(), p.body.y.to_u64(), p.body.w.to_u64(), p.body.h.to_u64()))
+        areas.push((p.title.x.to_u64(), p.title.y.to_u64(), p.title.w.to_u64(), 1))
+    }
+    areas.push((0, 0, a.cols, 1))
+    for row: u64 in 0..l.board.h.to_u64() { areas.push((0, l.board.y.to_u64() + row, a.cols, 1)) }
+    areas.push((0, a.rows - 1, a.cols, 1))
+    areas
+}
+
+/// Calls `on_hidden` for every finding on screen, with the text it covers and its cells.
+priv fn each_secret(a: Arena, g: terminal.Grid, known: Known, on_hidden: |SecretKind, [u8], [(u64, u64)]|) {
+    for area in areas_of(a) {
+        let (x, y, w, h) = area
+        let lines = lines_of(g, x, y, w, h)
+        for l in lines {
+            for found in find_secrets(l.bytes, known) {
+                on_hidden(found.kind, l.bytes[found.from..found.to], l.cells[found.from..found.to])
+            }
+        }
+        for entry in find_private_keys([l.bytes.clone() for l in lines]) {
+            let (n, found) = entry
+            on_hidden(found.kind, lines[n].bytes[found.from..found.to], lines[n].cells[found.from..found.to])
+        }
+    }
+}
+
+/// Learns every secret on screen, so later frames also hide pieces of it. New ones go to `found`.
+pub fn learn_screen(a: Arena, g: terminal.Grid, mut known: Known, mut found: Map<str, SecretKind>) {
+    let values: Vec<(SecretKind, str)> = []
+    each_secret(a, g, known, { kind, bytes, _ => values.push((kind, std.text.from_utf8_lossy(bytes))) })
+    for v in values {
+        // Names and addresses are short and common; hiding pieces of them would eat ordinary words.
+        if !(v.0 is .User | .Email) { known.learn(std.bytes.of_str(v.1)) }
+        if !found.contains(v.1) { let _ = found.insert(v.1.clone(), v.0) }
+    }
+}
+
+/// Replaces every secret on screen with dots, keeping its colours.
+pub fn mask_screen(a: Arena, mut g: terminal.Grid, known: Known) {
+    let cells: Vec<(u64, u64)> = []
+    each_secret(a, g, known, { _, _, covered => for c in covered { cells.push(c) } })
+    for c in cells {
+        let (col, row) = c
+        let style = terminal.cell_style(g, col, row)
+        let _ = terminal.put_str(mut g, col, row, "•", style)
+    }
+}

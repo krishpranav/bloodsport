@@ -97,7 +97,7 @@ priv fn flush_outbox(mut p: pty.Pty, mut l: Link) needs { pty.PtySys, std.os.Lib
 }
 
 /// Carries out what the arena decided: input, resizes, exits and background jobs.
-priv fn apply_arena(mut a: Arena, mut ptys: Vec<pty.Pty>, lines: Lines, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+priv fn apply_arena(mut a: Arena, mut ptys: Vec<pty.Pty>, lines: Lines, mut rec: Recorder, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
     for slot: u64 in 0..ptys.len() {
         if a.links[slot].new_size is .Some(size) {
             a.links[slot].new_size = .None
@@ -105,12 +105,14 @@ priv fn apply_arena(mut a: Arena, mut ptys: Vec<pty.Pty>, lines: Lines, now_ns: 
         }
         flush_outbox(mut ptys[slot], mut a.links[slot])
         if a.race.fighters[slot].exit_code.is_none() && ptys[slot].try_wait() is .Some(status) {
-            a.race.fighters[slot].exit_code = .Some(status.code() ?? 128 + (status.signal() ?? 0))
-            if a.view.focus == slot { a.view.is_typing = false }
+            let code = status.code() ?? 128 + (status.signal() ?? 0)
+            a.agent_exited(slot, code)
+            rec.exited(slot, code, now_ns)
         }
     }
     for due in move a.due_jobs(now_ns) {
         let (slot, order) = move due
+        rec.job_started(slot, order.job, now_ns)
         let _ = lines.orders[slot].try_send(move order)
     }
     for order in move std.mem.replace(mut a.desk, []) { let _ = lines.desk.try_send(move order) }
@@ -134,7 +136,7 @@ priv fn on_terminal_event(mut a: Arena, screen: terminal.Screen, ev: terminal.Ev
 }
 
 /// Reads and handles whatever the user typed. Returns `false` when the terminal is gone.
-priv fn read_input(mut a: Arena, mut screen: terminal.Screen, mut host: terminal.Host, is_ready: bool, now_ns: u64) -> bool
+priv fn read_input(mut a: Arena, mut screen: terminal.Screen, mut host: terminal.Host, mut rec: Recorder, is_ready: bool, now_ns: u64) -> bool
 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let buf: [u8; 4096] = [0; 4096]
     let got = if is_ready { host.read(1, mut buf) } else { 0i64 }
@@ -145,6 +147,7 @@ needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
         let ev = screen.read_event(input)
         if ev is terminal.Event.None { break }
         let _ = on_terminal_event(mut a, screen, ev, now_ns)
+        rec.seated(a.seat(), now_ns)
     }
     host.sync_input_deadline(screen.esc_due)
     true
@@ -159,9 +162,10 @@ needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
 }
 
 /// Runs the loop until the race is stopped or the terminal goes away.
-priv fn run_loop(mut a: Arena, mut ptys: Vec<pty.Pty>, mut host: terminal.Host, wake: terminal.WakeChannel, lines: Lines, started: u64)
-needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup, std.sys.Env } {
+priv fn run_loop(mut a: Arena, mut ptys: Vec<pty.Pty>, mut host: terminal.Host, wake: terminal.WakeChannel, lines: Lines, mut rec: Recorder, started: u64)
+needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs } {
     let screen = terminal.Screen.from_caps(terminal.caps_from_env(), .Dark, a.cols.to_u16(), a.rows.to_u16())
+    rec.seated(a.seat(), 0)
     let frame = 0u64
     let is_stale = true
     let next_frame = started
@@ -169,13 +173,16 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
     while !a.is_over && host.is_tty() {
         let handled = 0u64
         while handled < EVENTS_PER_TURN && lines.events.try_recv() is .Ok(ev) {
-            a.on_event(move ev, std.perf.now_ns() - started)
+            let at = std.perf.now_ns() - started
+            rec.event(ev, at)
+            a.on_event(move ev, at)
             handled += 1
         }
         let now = std.perf.now_ns()
-        apply_arena(mut a, mut ptys, lines, now - started)
+        apply_arena(mut a, mut ptys, lines, mut rec, now - started)
         if now >= next_tick {
             next_tick = now + TICK_NS
+            if !rec.flush(false) { a.say("recording stopped: the disk may be full", now - started) }
             is_stale = true
         }
         is_stale = is_stale || handled > 0
@@ -198,12 +205,13 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
         }
         let is_ready = (ready & terminal.WAIT_INPUT) != 0
         if is_ready || (screen.esc_due != 0 && std.perf.now_ns() >= screen.esc_due) {
-            if !read_input(mut a, mut screen, mut host, is_ready, at) { return }
+            if !read_input(mut a, mut screen, mut host, mut rec, is_ready, at) { return }
             is_stale = true
             // What the user does shows at once, not at the next regular frame.
             next_frame = std.num.min(next_frame, next_frame + INPUT_FRAME_NS - FRAME_NS)
         }
         a.resize(screen.cols.to_u64(), screen.rows.to_u64(), at)
+        rec.seated(a.seat(), at)
     }
 }
 
@@ -211,11 +219,15 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
 pub struct RaceEnd { pub race: Race, pub kept: Option<u64> }
 
 /// Runs the race on the user's terminal until it's stopped or someone's work is kept.
-pub fn run_race(move race: Race) -> RaceEnd
-needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { BadInput } {
+///
+/// Everything on screen is recorded in the file `recording`.
+pub fn run_race(move race: Race, recording: str) -> RaceEnd
+needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { BadInput, std.sys.IoError } {
+    let rec = Recorder.create(recording)?
     let host = terminal.Host.open()
     if !host.is_tty() {
         let _ = terminal.Host.close(move host)
+        rec.finish()
         fail BadInput { why: "the race needs a terminal; run bloodsport directly in one, not through a pipe" }
     }
     let size = host.size()
@@ -223,21 +235,23 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.Pty
     let ptys = start_agents(arena) catch {
         BadInput { why } => {
             let _ = terminal.Host.close(move host)
+            rec.finish()
             fail BadInput { why }
         },
     }
     let wake = terminal.WakeChannel.open()
     let lines = Lines.new(arena.race.fighters.len())
-    run_workers(mut arena, mut ptys, move host, wake, lines)
+    run_workers(mut arena, mut ptys, move host, wake, lines, mut rec)
     Vec.drain_with(move ptys) { move p => { let _ = p.kill_and_close() } }
     lines.release()
+    rec.finish()
     terminal.WakeChannel.close(move wake)
     RaceEnd { kept: arena.kept, race: arena.race }
 }
 
 /// Starts the workers, runs the loop, then stops them. Closes the terminal before waiting for
 /// anything, so the user has it back at once.
-priv fn run_workers(mut arena: Arena, mut ptys: Vec<pty.Pty>, move host: terminal.Host, wake: terminal.WakeChannel, lines: Lines)
+priv fn run_workers(mut arena: Arena, mut ptys: Vec<pty.Pty>, move host: terminal.Host, wake: terminal.WakeChannel, lines: Lines, mut rec: Recorder)
 needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     let waker = wake.waker()
     let paths = [f.path.clone() for f in arena.race.fighters]
@@ -257,7 +271,7 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.Pty
             tasks.push_linear(fork { run_jobs(slot, paths[slot], base, check, orders[slot], events, waker) })
         }
         tasks.push_linear(fork { run_desk(root, base, patch, desk, events, waker) })
-        run_loop(mut arena, mut ptys, mut host, wake, lines, started)
+        run_loop(mut arena, mut ptys, mut host, wake, lines, mut rec, started)
         let _ = terminal.Host.close(move host)
         lines.close_all()
         Vec.drain_with(move tasks) { move t => std.tasks.Task.join_ok(move t) }

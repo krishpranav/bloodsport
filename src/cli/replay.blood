@@ -1,0 +1,48 @@
+/// `bloodsport replay`: writes a race as one web page to share.
+namespace bloodsport
+
+/// The race called `id`, or the newest finished one.
+priv fn pick_race(root: str, id: Option<str>) -> RaceRecord needs { std.sys.Fs } fails { BadInput, std.sys.IoError } {
+    if id is .Some(name) {
+        if !is_race_id(name) { fail BadInput { why: "'$name' isn't a race; races are named like 20261231-143055" } }
+        return read_record(root, name) ?? fail BadInput { why: "there's no race $name here" }
+    }
+    let ids = list_races(root)?
+    let i = ids.len()
+    while i > 0 {
+        i -= 1
+        if read_record(root, ids[i]) is .Some(r) && r.is_finished { return r }
+    }
+    fail BadInput { why: "no finished race here yet; run one, or try 'bloodsport demo'" }
+}
+
+/// What the user should know about a finished replay.
+pub fn replay_text(r: Replay, path: str) -> str {
+    let lines: Vec<str> = ["", "  $path", "  ${plural(r.length_ms / 1000, "second", "seconds")}, ${count_text(r.page.len() / 1000)} KB, works offline"]
+    if r.hidden.len() > 0 {
+        let parts = [h.0.text(h.1) for h in r.hidden]
+        lines.push("  Hidden: ${std.text.join(parts, ", ")}.")
+    }
+    lines.push("")
+    lines.push("  Watch it through before you share it. Bloodsport hides secrets it recognises, and it can miss some.")
+    lines.push("")
+    lines.push("")
+    std.text.join(lines, "\n")
+}
+
+/// Runs the `replay` command and returns its exit code.
+pub fn replay_command(id: Option<str>, out: Option<str>) -> u8
+needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process } fails { BadInput, std.sys.IoError } {
+    let repo = Repo.open(std.sys.cwd()?)?
+    let record = pick_race(repo.root, id)?
+    let dir = race_dir(repo.root, record.id)
+    let data = std.sys.Fs.read("$dir/recording") catch {
+        std.sys.IoError { .. } => fail BadInput { why: "race ${record.id} has no recording" },
+    }
+    if out is .Some(path) && std.sys.Fs.exists(path)? { fail BadInput { why: "$path already exists; pick another name" } }
+    let replay = build_replay(record, data, move known_secrets(repo.root))?
+    let path = match out { .Some(p) => p.clone(), .None => "$dir/replay.html" }
+    std.sys.write_text(path, replay.page)?
+    std.sys.Stdio.write_out(replay_text(replay, path))?
+    0
+}

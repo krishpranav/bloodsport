@@ -1,0 +1,182 @@
+/// A race's recording: everything that changed the screen, with its time, so the race can be played
+/// again through the same code that drew it live. Keys you type aren't recorded; what agents print
+/// back is.
+///
+/// The file is a header line, then one entry after another: `TIME KIND SLOT LENGTH`, a newline,
+/// LENGTH bytes, and a newline. Time is in microseconds. A cut-off last entry is ignored.
+namespace bloodsport
+
+pub const RECORDING_HEADER: str = "bloodsport recording 1\n"
+/// Largest recording kept. Past it, a race goes on but the rest isn't recorded.
+pub const MAX_RECORDING: u64 = 200_000_000
+priv const FLUSH_BYTES: u64 = 65_536
+priv const NS_PER_US: u64 = 1_000
+
+/// What decides where everything on screen goes, and how big each agent's terminal is.
+@derive(Eq, Show)
+pub struct Seat {
+    pub cols: u64,
+    pub rows: u64,
+    pub focus: u64,
+    pub is_zoomed: bool,
+    pub is_typing: bool,
+    /// Width and height of each agent's terminal, by slot.
+    pub sizes: Vec<(u64, u64)>,
+}
+
+/// One recorded change.
+pub enum Moment {
+    Happened { ev: Event },
+    JobStarted { slot: u64, job: Job },
+    Exited { slot: u64, code: u32 },
+    Seated { seat: Seat },
+}
+
+/// A change and when it happened, in nanoseconds from the start of the race.
+pub struct Entry { pub at_ns: u64, pub what: Moment }
+
+@derive(std.Json)
+priv struct CheckedText { stat: DiffStat, end: CheckEnd, left: str }
+
+/// An open recording. Entries collect in memory and are written in chunks.
+pub linear struct Recorder {
+    fd: std.os.Fd,
+    pending: std.bytes.Bytes,
+    size: u64,
+    is_stopped: bool,
+    seat: Option<Seat>,
+}
+
+pub fn Recorder.create(path: str) -> Recorder needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    let pending = std.bytes.Bytes.new()
+    pending.push_str(RECORDING_HEADER)
+    Recorder { fd, pending, size: 0, is_stopped: false, seat: .None }
+}
+
+priv fn put_entry(mut r: Recorder, now_ns: u64, kind: str, slot: u64, payload: [u8]) {
+    if r.is_stopped { return }
+    r.size += payload.len() + 32
+    if r.size > MAX_RECORDING { r.is_stopped = true; return }
+    r.pending.push_str("${now_ns / NS_PER_US} $kind $slot ${payload.len()}\n")
+    r.pending.push_bytes(payload)
+    r.pending.push_byte('\n')
+}
+
+/// Records `ev` if it changes the race screen.
+pub fn Recorder.event(mut r: Recorder, ev: Event, now_ns: u64) {
+    match ev {
+        .Output { slot, bytes } => put_entry(mut r, now_ns, "output", slot, bytes),
+        .Measured { slot, stat } => put_entry(mut r, now_ns, "measured", slot, std.bytes.of_str(std.json.encode(stat))),
+        .CheckStarted { slot } => put_entry(mut r, now_ns, "check", slot, []),
+        .Checked { slot, stat, end, left } => {
+            let text = std.json.encode(CheckedText { stat: stat.clone(), end, left: left.clone() })
+            put_entry(mut r, now_ns, "checked", slot, std.bytes.of_str(text))
+        },
+        .JobBroke { slot, why } => put_entry(mut r, now_ns, "broke", slot, std.bytes.of_str(why)),
+        .Closed { .. } | .DiffReady { .. } | .Kept { .. } | .KeepFailed { .. } => (),
+    }
+}
+
+pub fn Recorder.job_started(mut r: Recorder, slot: u64, job: Job, now_ns: u64) {
+    put_entry(mut r, now_ns, if job is .Check { "start-check" } else { "start-measure" }, slot, [])
+}
+
+pub fn Recorder.exited(mut r: Recorder, slot: u64, code: u32, now_ns: u64) {
+    put_entry(mut r, now_ns, "exit", slot, std.bytes.of_str("$code"))
+}
+
+/// Records the seat if it changed.
+pub fn Recorder.seated(mut r: Recorder, seat: Seat, now_ns: u64) {
+    if r.seat is .Some(old) && old == seat { return }
+    let words: Vec<str> = [
+        "${seat.cols}", "${seat.rows}", "${seat.focus}", if seat.is_zoomed { "1" } else { "0" }, if seat.is_typing { "1" } else { "0" },
+    ]
+    for size in seat.sizes {
+        words.push("${size.0}")
+        words.push("${size.1}")
+    }
+    put_entry(mut r, now_ns, "seat", 0, std.bytes.of_str(std.text.join(words, " ")))
+    r.seat = .Some(seat.clone())
+}
+
+/// Writes what has collected, once there's enough of it or when `is_final`. A failed write, like a
+/// full disk, stops the recording and is reported once by returning `false`.
+pub fn Recorder.flush(mut r: Recorder, is_final: bool) -> bool needs { std.sys.Fs } {
+    if r.pending.is_empty() || (!is_final && r.pending.len() < FLUSH_BYTES) { return true }
+    let ok = (try std.sys.Fs.write_all(r.fd, r.pending.view_of())).is_ok()
+    r.pending.clear()
+    if !ok { r.is_stopped = true }
+    ok
+}
+
+pub fn Recorder.finish(move r: Recorder) needs { std.sys.Fs } {
+    let _ = r.flush(true)
+    let Recorder { fd, .. } = move r
+    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => () }
+}
+
+priv fn seat_of(text: str) -> Option<Seat> {
+    let n: Vec<u64> = []
+    for word in text.split(" ") { n.push(std.num.parse_u64(word) ?? return .None) }
+    if n.len() < 5 || n.len() % 2 == 0 { return .None }
+    let sizes: Vec<(u64, u64)> = []
+    let i = 5u64
+    while i < n.len() {
+        sizes.push((n[i], n[i + 1]))
+        i += 2
+    }
+    .Some(Seat { cols: n[0], rows: n[1], focus: n[2], is_zoomed: n[3] == 1, is_typing: n[4] == 1, sizes })
+}
+
+priv fn moment_of(kind: str, slot: u64, payload: [u8]) -> Option<Moment> {
+    let text = if kind == "output" { "" } else { std.text.from_utf8_lossy(payload) }
+    match kind {
+        "output" => {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_bytes(payload)
+            .Some(.Happened { ev: .Output { slot, bytes } })
+        },
+        "measured" => {
+            let stat = std.json.decode<DiffStat>(text) catch { _ => return .None }
+            .Some(.Happened { ev: .Measured { slot, stat } })
+        },
+        "check" => .Some(.Happened { ev: .CheckStarted { slot } }),
+        "checked" => {
+            let c = std.json.decode<CheckedText>(text) catch { _ => return .None }
+            .Some(.Happened { ev: .Checked { slot, stat: c.stat, end: c.end, left: c.left } })
+        },
+        "broke" => .Some(.Happened { ev: .JobBroke { slot, why: text } }),
+        "start-check" => .Some(.JobStarted { slot, job: .Check }),
+        "start-measure" => .Some(.JobStarted { slot, job: .Measure }),
+        "exit" => .Some(.Exited { slot, code: (std.num.parse_u64(text) ?? 1).to_u32() }),
+        "seat" => match seat_of(text) { .Some(seat) => .Some(.Seated { seat }), .None => .None },
+        _ => .None,
+    }
+}
+
+/// Reads a recording for `count` agents. Entries that make no sense are skipped, so a damaged file
+/// plays as far as it can.
+pub fn read_recording(data: [u8], count: u64) -> Vec<Entry> fails { BadInput } {
+    let head = std.bytes.of_str(RECORDING_HEADER)
+    if data.len() < head.len() || data[0..head.len()] != head {
+        fail BadInput { why: "this recording was made by a different version of bloodsport" }
+    }
+    let entries: Vec<Entry> = []
+    let at = head.len()
+    while at < data.len() {
+        let end = at
+        while end < data.len() && data[end] != '\n' { end += 1 }
+        let words = std.text.from_utf8_lossy(data[at..end]).split(" ")
+        if words.len() != 4 { return entries }
+        let time = std.num.parse_u64(words[0]) ?? return entries
+        let slot = std.num.parse_u64(words[2]) ?? return entries
+        let len = std.num.parse_u64(words[3]) ?? return entries
+        if len > data.len() || end + 1 + len > data.len() { return entries }
+        if slot < count && moment_of(words[1], slot, data[end + 1..end + 1 + len]) is .Some(what) {
+            entries.push(Entry { at_ns: time * NS_PER_US, what })
+        }
+        at = end + 1 + len + 1
+    }
+    entries
+}

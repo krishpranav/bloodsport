@@ -37,7 +37,7 @@ test "the summary names the winner, what was kept and where everyone's work is" 
     race.fighters[1].passed_tree = "tree"
     race.fighters[1].finish_ns = .Some(83 * NS_PER_SEC)
     let text = summary(RaceEnd { race, kept: .Some(1) }, [.Some("c1"), .None], ["codex's work couldn't be saved"])
-    assert text.contains("codex won in 01:23.0")
+    assert text.contains("codex won in 1 min 23 s")
     assert text.contains("codex's changes are in your folder")
     assert text.contains("git show refs/bloodsport/")
     assert text.contains("codex  no changes")

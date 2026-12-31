@@ -16,7 +16,7 @@ pub struct Repo {
 }
 
 /// How far an agent's files are from the starting commit.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct DiffStat {
     /// Git tree holding the agent's files, `""` before the first look.
     pub tree: str = "",

@@ -85,6 +85,13 @@ pass "the work is saved in git"
 if pgrep -f "$agents" > /dev/null; then fail "agents are still running"; fi
 pass "no agent left running"
 
+"$bin" replay --out "$work/replay.html" > "$work/replay.txt"
+grep -q "Watch it through before you share it" "$work/replay.txt" || fail "replay didn't warn"
+grep -q '"winner":"fast"' "$work/replay.html" || fail "the replay has no winner"
+if "$bin" replay --out "$work/replay.html" 2> /dev/null; then fail "replay overwrote a file"; fi
+if [ -n "${E2E_REPLAY:-}" ]; then cp "$work/replay.html" "$E2E_REPLAY"; fi
+pass "the race becomes one web page"
+
 "$bin" clean --yes > "$work/clean.txt"
 grep -q "Deleted 1 race folder" "$work/clean.txt" || fail "clean didn't report"
 [ -z "$(ls .bloodsport/races)" ] || fail "clean left folders behind"

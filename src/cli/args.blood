@@ -20,6 +20,13 @@ pub enum Cli {
         @cli.Command(positional: true, value_name: "TASK", help: "What the agents should do, in quotes")
         task: Option<str>,
     },
+    @cli.Command(help: "Write a race as one web page to watch and share")
+    Replay {
+        @cli.Command(short: "o", value_name: "FILE", last_wins: true, help: "Where to write it (default: the race's own folder)")
+        out: Option<str>,
+        @cli.Command(positional: true, value_name: "RACE", help: "Which race, like 20261231-143055 (default: the newest)")
+        race: Option<str>,
+    },
     @cli.Command(help: "Delete finished races' folders; every agent's work stays in git")
     Clean {
         @cli.Command(short: "y", help: "Delete without asking")

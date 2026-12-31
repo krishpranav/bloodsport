@@ -1,0 +1,213 @@
+namespace bloodsport
+
+priv fn note(mut entries: Vec<Entry>, at_ns: u64, move what: Moment) { entries.push(Entry { at_ns, what }) }
+
+priv fn output(slot: u64, text: str) -> Moment {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    .Happened { ev: .Output { slot, bytes } }
+}
+
+priv fn sample_record() -> RaceRecord {
+    let a = arena_of(100, 24)
+    a.race.id = "20261231-010203"
+    a.race.fighters[0].passed_tree = "t"
+    a.race.fighters[0].finish_ns = .Some(5 * NS_PER_SEC)
+    a.race.fighters[0].stat = DiffStat { tree: "t", files: 1, added: 2, removed: 1 }
+    record_of(a.race, [], .None, true)
+}
+
+/// Writes entries the way a live race does, through a real file.
+priv fn recorded(dir: str, entries: Vec<Entry>, seat: Seat) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rec = Recorder.create("$dir/recording") catch { e => fail e }
+    rec.seated(seat, 0)
+    for e in entries {
+        match e.what {
+            .Happened { ev } => rec.event(ev, e.at_ns),
+            .JobStarted { slot, job } => rec.job_started(slot, job, e.at_ns),
+            .Exited { slot, code } => rec.exited(slot, code, e.at_ns),
+            .Seated { seat } => rec.seated(seat, e.at_ns),
+        }
+    }
+    rec.finish()
+    std.sys.Fs.read("$dir/recording")?
+}
+
+/// A race with colour, wide characters, a zoom, a resize, a failed check and a win.
+priv fn sample_entries() -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    let live = arena_of(100, 24)
+    note(mut entries, NS_PER_SEC, output(0, "\x1b[1;31mred\x1b[0m plain\r\n"))
+    note(mut entries, NS_PER_SEC, output(1, "日本語 wide ⠋ \x1b[44mblue\x1b[0m\r\n"))
+    live.run_command(.ToggleZoom, 0)
+    note(mut entries, 2 * NS_PER_SEC, .Seated { seat: live.seat() })
+    note(mut entries, 2 * NS_PER_SEC, output(0, "\x1b[5;10Hmoved"))
+    live.run_command(.ToggleZoom, 0)
+    live.resize(130, 30, 0)
+    note(mut entries, 3 * NS_PER_SEC, .Seated { seat: live.seat() })
+    note(mut entries, 6 * NS_PER_SEC, .JobStarted { slot: 0, job: .Check })
+    note(mut entries, 6 * NS_PER_SEC, .Happened { ev: .CheckStarted { slot: 0 } })
+    note(mut entries, 7 * NS_PER_SEC, .Happened { ev: .Checked { slot: 0, stat: DiffStat { tree: "t", files: 1, added: 2 }, end: .Passed, left: "t" } })
+    note(mut entries, 9 * NS_PER_SEC, .Exited { slot: 1, code: 3 })
+    entries
+}
+
+test "a recording reads back exactly, and a cut-off one as far as it goes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let data = recorded(tmp.path(), sample_entries(), arena_of(100, 24).seat())?
+        let back = read_recording(data, 2)?
+        assert back.len() == sample_entries().len() + 1
+        assert back[0].what is .Seated { .. }
+        assert back[2].at_ns == NS_PER_SEC
+        let assert .Happened { ev } = back[8].what
+        let assert .Checked { stat, end, .. } = ev
+        assert stat.added == 2
+        assert end == .Passed
+        for cut in [data.len() - 1, data.len() - 5, data.len() / 2, RECORDING_HEADER.len()] {
+            assert read_recording(data[0..cut], 2)?.len() <= back.len()
+        }
+        assert (try read_recording(std.bytes.of_str("something else"), 2)).is_err()
+    }
+}
+
+/// Rebuilds the screen a replay's frames describe, the way the page does.
+priv fn decode_frame(json: std.json.Cursor, mut screen: Vec<str>, mut size: (u64, u64)) fails { std.json.Bad } {
+    let c = json
+    let _ = c.next_elem()?
+    let third = 0u64
+    while c.next_elem()? is .Some(item) {
+        if item.kind()? is .Number {
+            if third == 0 { size.0 = item.as_u64()? } else { size.1 = item.as_u64()? }
+            third += 1
+            if third == 2 { screen = ["" for _ in 0..size.0 * size.1] }
+            continue
+        }
+        let row = item.index(0)?.as_u64()?
+        let col = item.index(1)?.as_u64()?
+        let part = 3u64
+        while (try item.index(part)) is .Ok(run) {
+            if run.kind()? is .Str {
+                for ch in std.text.chars(run.as_str()?) {
+                    let one = ""
+                    one.push_char(ch)
+                    screen[row * size.0 + col] = one
+                    col += 1
+                }
+            } else {
+                let cells = run
+                while cells.next_elem()? is .Some(cell) {
+                    screen[row * size.0 + col] = cell.as_str()?
+                    col += 1
+                }
+            }
+            part += 2
+        }
+    }
+}
+
+test "a replay's frames rebuild the live screen cell for cell" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let data = recorded(tmp.path(), sample_entries(), arena_of(100, 24).seat())?
+        let entries = read_recording(data, 2)?
+        let times = plan_frames(entries).times
+        let writer = FrameWriter.new()
+        let wants: Vec<str> = []
+        play_frames(sample_record(), move entries, times, { mut a, mut g, now =>
+            let before = writer.count
+            writer.add(g, now)
+            // Only a screen that looks the same may be left out.
+            if writer.count > before { wants.push(screen_text(g)) } else { assert screen_text(g) == wants[wants.len() - 1] }
+        })
+        assert writer.count == wants.len()
+        assert writer.count > 40
+        let doc = "[${std.text.from_utf8_lossy(writer.json.view_of())}]"
+        let frames = std.json.Cursor.new(std.bytes.of_str(doc))
+        let screen: Vec<str> = []
+        let size = (0u64, 0u64)
+        let n = 0u64
+        while frames.next_elem()? is .Some(frame) {
+            decode_frame(frame, mut screen, mut size)?
+            let got = ""
+            for row in 0..size.1 {
+                let line = ""
+                for col in 0..size.0 { line.push(screen[row * size.0 + col]) }
+                got.push("${line.trim_end()}|\n")
+            }
+            assert got == wants[n]
+            n += 1
+        }
+        assert n == wants.len()
+        assert wants[wants.len() - 1].contains("CLAUDE WINS")
+        assert size == (130, 30)
+    }
+}
+
+test "planted secrets never reach the page, whole or in pieces" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let token = fake("ghp_", 36)
+        let from_env = "zq81-local-only-9xk2"
+        let entries: Vec<Entry> = []
+        let at = NS_PER_SEC
+        // Typed out slowly, one character at a time.
+        for i: u64 in 0..token.len() {
+            note(mut entries, at, output(0, token[i..i + 1]))
+            at += 100 * NS_PER_MS
+        }
+        // Split by colour, then across the edge of the pane, then with the cursor moving about.
+        note(mut entries, at, output(1, "\r\n${from_env[0..9]}\x1b[31m${from_env[9..20]}\x1b[0m\r\n"))
+        note(mut entries, at, output(1, "${" ".repeat(88)}$token\r\n"))
+        note(mut entries, at, output(0, "\r\nPASSWORD=\x1b[10Chunter2222\x1b[5D"))
+        note(mut entries, at, output(0, "\r\n-----BEGIN PRIVATE KEY-----\r\nMIIEvQIBADANBgkqhkiG9w0\r\n-----END PRIVATE KEY-----\r\n"))
+        note(mut entries, at, output(0, "/Users/janedoe/app jane@example.com\r\n"))
+        note(mut entries, at + 3 * NS_PER_SEC, output(0, "end\r\n"))
+        let record = sample_record()
+        record.task = "use $token to log in"
+        let known = Known.none()
+        known.learn(std.bytes.of_str(from_env))
+        let replay = build_replay(record, recorded(tmp.path(), entries, arena_of(100, 24).seat())?, move known)?
+        for secret in [token.clone(), from_env.clone(), "MIIEvQIBADANBgkqhkiG9w0", "janedoe", "jane@example", "hunter2222"] {
+            assert !replay.page.contains(secret)
+        }
+        // No eight characters in a row of the ones that were typed or split, either.
+        for whole in [token.clone(), from_env.clone()] {
+            for i: u64 in 4..whole.len() - 8 { assert !replay.page.contains(whole[i..i + 8]) }
+        }
+        assert replay.hidden.len() >= 4
+        assert replay_text(replay, "x.html").contains("access token")
+    }
+}
+
+test "long races are sped up and idle time is cut" {
+    let entries: Vec<Entry> = []
+    for i: u64 in 0..1200 { note(mut entries, i * NS_PER_SEC / 2, output(0, "work ")) }
+    let long = plan_frames(entries)
+    let length = long.times.len() * REPLAY_FRAME_MS
+    assert length > 40_000 && length < 55_000
+    assert long.speed > 10.0
+    let quiet: Vec<Entry> = []
+    note(mut quiet, NS_PER_SEC, output(0, "a"))
+    note(mut quiet, 3600 * NS_PER_SEC, output(0, "b"))
+    assert plan_frames(quiet).times.len() * REPLAY_FRAME_MS < 6_000
+    for i: u64 in 1..long.times.len() { assert long.times[i] >= long.times[i - 1] }
+}
+
+test "text from a race can't break out of the page" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let entries: Vec<Entry> = []
+        note(mut entries, NS_PER_SEC, output(0, "</script><script>alert(1)</script>"))
+        let record = sample_record()
+        record.task = "</script><img src=x onerror=alert(2)>"
+        let page = build_replay(record, recorded(tmp.path(), entries, arena_of(100, 24).seat())?, move Known.none())?.page
+        assert !page.contains("<script>alert")
+        assert !page.contains("<img")
+        assert page.split("</script>").len() == 3
+    }
+}

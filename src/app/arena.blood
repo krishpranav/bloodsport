@@ -79,6 +79,39 @@ pub fn Arena.resize(mut a: Arena, cols: u64, rows: u64, now_ns: u64) {
     fit_panes(mut a, now_ns)
 }
 
+/// Records that the agent at `slot` ended with `code`.
+pub fn Arena.agent_exited(mut a: Arena, slot: u64, code: u32) {
+    a.race.fighters[slot].exit_code = .Some(code)
+    if a.view.focus == slot { a.view.is_typing = false }
+}
+
+/// What a recording needs to put everything in the same place again.
+pub fn Arena.seat(a: Arena) -> Seat {
+    Seat {
+        cols: a.cols,
+        rows: a.rows,
+        focus: a.view.focus,
+        is_zoomed: a.view.is_zoomed,
+        is_typing: a.view.is_typing,
+        sizes: [(p.term.cols(), p.term.rows()) for p in a.panes],
+    }
+}
+
+/// Puts everything where `seat` says, as it was at `now_ns` when the race was live.
+pub fn Arena.take_seat(mut a: Arena, seat: Seat, now_ns: u64) {
+    a.cols = seat.cols
+    a.rows = seat.rows
+    a.view.focus = std.num.min(seat.focus, a.panes.len() - 1)
+    a.view.is_zoomed = seat.is_zoomed
+    a.view.is_typing = seat.is_typing
+    for slot: u64 in 0..std.num.min(a.panes.len(), seat.sizes.len()) {
+        let (w, h) = seat.sizes[slot]
+        if w == 0 || h == 0 || (w == a.panes[slot].term.cols() && h == a.panes[slot].term.rows()) { continue }
+        a.panes[slot].term.resize(h, w)
+        a.links[slot].redraw_until_ns = now_ns + REDRAW_NS
+    }
+}
+
 /// Shows `text` in the footer for a few seconds.
 pub fn Arena.say(mut a: Arena, text: str, now_ns: u64) { a.view.note = .Some((text.clone(), now_ns + NOTE_NS)) }
 

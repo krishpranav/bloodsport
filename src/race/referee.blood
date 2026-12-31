@@ -167,7 +167,7 @@ pub fn Fighter.measured(mut f: Fighter, move stat: DiffStat) {
 }
 
 /// How a check job ended.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub enum CheckEnd {
     /// The agent has changed nothing since the start, so there was nothing to check.
     NoChanges,

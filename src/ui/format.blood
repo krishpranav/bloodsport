@@ -46,3 +46,12 @@ pub fn count_text(n: u64) -> str {
 pub fn plural(n: u64, one: str, many: str) -> str {
     if n == 1 { "1 $one" } else { "${count_text(n)} $many" }
 }
+
+/// A duration in words: `5.1 s`, `2 min 5 s`, `1 h 3 min`.
+pub fn duration_text(ns: u64) -> str {
+    let tenths = ns / (NS_PER_SEC / 10)
+    if tenths < 600 { return "${tenths / 10}.${tenths % 10} s" }
+    let secs = ns / NS_PER_SEC
+    if secs < 3600 { return "${secs / 60} min ${secs % 60} s" }
+    "${secs / 3600} h ${secs % 3600 / 60} min"
+}

@@ -17,6 +17,7 @@ needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, 
     try {
         match parsed {
             .Race { agents, check, setup, yes, task } => race_command(plan_race(task, agents, check, setup)?, yes)?,
+            .Replay { out, race } => replay_command(race, out)?,
             .Clean { yes } => clean_command(yes)?,
         }
     } catch {

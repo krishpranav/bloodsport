@@ -1,0 +1,289 @@
+/// The replay page: one HTML file with no outside parts. Its content policy blocks all network
+/// access, so opening a replay can't send anything anywhere.
+namespace bloodsport
+
+priv const PLAYER_HEAD: str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob:">
+<meta name="generator" content="bloodsport">
+"#
+
+priv const PLAYER_CSS: str = r#"<style>
+:root { color-scheme: dark; --ground: #0b0c0f; --raised: #1c1f27; --ink: #e8eaf0; --muted: #9ba1b0; --line: #2a2e39; --red: #ff5c5c; --focus: #5ca8ff; }
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--ground); color: var(--ink); font: 15px/1.5 ui-sans-serif, system-ui, sans-serif; padding: clamp(12px, 3vw, 40px); }
+main { max-width: 1280px; margin: 0 auto; }
+header { margin-bottom: 20px; }
+.name { color: var(--red); font-weight: 700; font-size: 13px; }
+h1 { font-size: clamp(20px, 3vw, 30px); line-height: 1.25; font-weight: 650; text-wrap: balance; overflow-wrap: anywhere; }
+.result { color: var(--muted); margin-top: 4px; }
+.result b { color: var(--ink); font-weight: 600; }
+.stage { background: #121318; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+canvas { display: block; width: 100%; height: auto; cursor: pointer; }
+.controls { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--raised); }
+button { font: inherit; color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 6px; min-height: 36px; padding: 0 12px; cursor: pointer; white-space: nowrap; }
+button:hover:not(:disabled) { background: #2a2e39; }
+button:disabled { color: var(--muted); cursor: default; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#play { min-width: 76px; }
+.track { position: relative; flex: 1; min-width: 80px; }
+input[type=range] { width: 100%; display: block; accent-color: var(--red); height: 24px; }
+.marks span { position: absolute; top: -3px; width: 3px; height: 8px; border-radius: 1px; pointer-events: none; }
+#time { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.scroll { overflow-x: auto; margin-top: 28px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th { text-align: left; color: var(--muted); font-weight: 500; font-size: 13px; }
+th, td { padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td:first-child { font-weight: 600; }
+footer { margin-top: 24px; color: var(--muted); font-size: 13px; }
+footer a { color: var(--ink); }
+@media (max-width: 640px) { .controls { flex-wrap: wrap; } .track { order: -1; flex-basis: 100%; } }
+</style>
+"#
+
+priv const PLAYER_BODY: str = r#"</head>
+<body>
+<main>
+<header>
+<p class="name">BLOODSPORT</p>
+<h1 id="task"></h1>
+<p class="result" id="result"></p>
+</header>
+<div class="stage">
+<canvas id="screen" role="img"></canvas>
+<div class="controls">
+<button id="play" type="button">Play</button>
+<div class="track"><div class="marks" id="marks"></div><input id="seek" type="range" min="0" value="0" step="1" aria-label="Position in the replay"></div>
+<span id="time"></span>
+<button id="video" type="button">Save video</button>
+<button id="image" type="button">Save image</button>
+</div>
+</div>
+<div class="scroll"><table><thead><tr><th>Agent</th><th>Result</th><th>Time</th><th>Changes</th></tr></thead><tbody id="agents"></tbody></table></div>
+<footer id="about"></footer>
+</main>
+<script id="data" type="application/json">
+"#
+
+priv const PLAYER_JS: str = r#"
+</script>
+<script>
+'use strict';
+const D = JSON.parse(document.getElementById('data').textContent);
+const $ = id => document.getElementById(id);
+const canvas = $('screen'), ctx = canvas.getContext('2d', { alpha: false });
+const FONT = 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace';
+const SIZE = 14, SCALE = Math.max(2, Math.ceil(window.devicePixelRatio || 1));
+ctx.font = SIZE + 'px ' + FONT;
+const CW = Math.round(ctx.measureText('M').width * SCALE), CH = Math.round(SIZE * 1.32) * SCALE;
+const BASE = Math.round(CH * 0.74);
+let cols = 0, rows = 0, cells = [], frame = -1, dirty = new Set();
+
+function applyFrame(f) {
+  let i = 1;
+  if (typeof f[1] === 'number') {
+    cols = f[1]; rows = f[2]; i = 3;
+    cells = Array.from({ length: rows }, () => Array.from({ length: cols }, () => [' ', 0]));
+    dirty = new Set(cells.keys());
+  }
+  for (; i < f.length; i++) {
+    const r = f[i], row = cells[r[0]];
+    let col = r[1];
+    for (let j = 2; j < r.length; j += 2)
+      for (const ch of r[j + 1]) row[col++] = [ch, r[j]];
+    dirty.add(r[0]);
+  }
+}
+
+// Block, bar and braille characters are drawn as shapes, so they meet exactly in every font.
+function shape(ch, x, y) {
+  const c = ch.codePointAt(0);
+  if (c >= 0x2581 && c <= 0x2588) { const h = Math.round(CH * (c - 0x2580) / 8); ctx.fillRect(x, y + CH - h, CW, h); return true; }
+  if (c >= 0x2589 && c <= 0x258f) { ctx.fillRect(x, y, Math.round(CW * (0x2590 - c) / 8), CH); return true; }
+  if (c === 0x2580) { ctx.fillRect(x, y, CW, CH >> 1); return true; }
+  if (c === 0x2590) { ctx.fillRect(x + (CW >> 1), y, CW - (CW >> 1), CH); return true; }
+  if (c >= 0x2800 && c <= 0x28ff) {
+    const bits = c - 0x2800, d = Math.max(2, Math.round(CW / 5));
+    [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [0, 3], [1, 3]].forEach(([u, v], i) => {
+      if (bits >> i & 1) ctx.fillRect(x + Math.round(CW * (0.22 + 0.4 * u)), y + Math.round(CH * (0.2 + 0.17 * v)), d, d);
+    });
+    return true;
+  }
+  const arms = { 0x2500: 10, 0x2502: 5, 0x250c: 6, 0x2510: 12, 0x2514: 3, 0x2518: 9, 0x251c: 7, 0x2524: 13, 0x252c: 14, 0x2534: 11, 0x253c: 15, 0x256d: 6, 0x256e: 12, 0x256f: 9, 0x2570: 3 }[c];
+  if (!arms) return false;
+  const t = Math.max(1, SCALE), mx = x + (CW - t >> 1), my = y + (CH - t >> 1);
+  if (c >= 0x256d && c <= 0x2570) {
+    const right = arms & 2, down = arms & 4, cx = mx + t / 2, cy = my + t / 2, ex = right ? x + CW : x, ey = down ? y + CH : y;
+    ctx.lineWidth = t; ctx.strokeStyle = ctx.fillStyle; ctx.beginPath(); ctx.moveTo(ex, cy); ctx.quadraticCurveTo(cx, cy, cx, ey); ctx.stroke();
+    return true;
+  }
+  if (arms & 1) ctx.fillRect(mx, y, t, my - y + t);
+  if (arms & 2) ctx.fillRect(mx, my, x + CW - mx, t);
+  if (arms & 4) ctx.fillRect(mx, my, t, y + CH - my);
+  if (arms & 8) ctx.fillRect(x, my, mx - x + t, t);
+  return true;
+}
+
+function drawRow(y) {
+  const row = cells[y], top = y * CH;
+  for (let x = 0; x < cols;) {
+    let end = x + 1;
+    while (end < cols && row[end][1] === row[x][1]) end++;
+    ctx.fillStyle = D.styles[row[x][1]][1];
+    ctx.fillRect(x * CW, top, (end - x) * CW, CH);
+    x = end;
+  }
+  for (let x = 0; x < cols; x++) {
+    const [ch, id] = row[x], [fg, , bits] = D.styles[id];
+    if (ch === '' || (ch === ' ' && !(bits & D.attrs.underline)) || bits & D.attrs.hidden) continue;
+    const wide = x + 1 < cols && row[x + 1][0] === '' ? 2 : 1;
+    ctx.fillStyle = fg;
+    ctx.globalAlpha = bits & D.attrs.dim ? 0.6 : 1;
+    if (!shape(ch, x * CW, top)) {
+      ctx.font = (bits & D.attrs.italic ? 'italic ' : '') + (bits & D.attrs.bold ? '700 ' : '') + SIZE * SCALE + 'px ' + FONT;
+      ctx.fillText(ch, x * CW, top + BASE, CW * wide);
+    }
+    if (bits & D.attrs.underline) ctx.fillRect(x * CW, top + BASE + 2 * SCALE, CW * wide, SCALE);
+    if (bits & D.attrs.strike) ctx.fillRect(x * CW, top + (CH >> 1), CW * wide, SCALE);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function paint() {
+  const w = cols * CW, h = rows * CH;
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; dirty = new Set(cells.keys()); }
+  for (const y of dirty) drawRow(y);
+  dirty.clear();
+}
+
+const length = D.frames[D.frames.length - 1][0];
+let at = 0, playing = false, last = 0, saving = false;
+const text = ms => { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+
+function show(ms) {
+  at = Math.max(0, Math.min(length, ms));
+  let target = frame;
+  if (frame < 0 || D.frames[frame][0] > at) { frame = -1; target = 0; }
+  while (target + 1 < D.frames.length && D.frames[target + 1][0] <= at) target++;
+  while (frame < target) applyFrame(D.frames[++frame]);
+  paint();
+  $('seek').value = at;
+  $('seek').setAttribute('aria-valuetext', text(at) + ' of ' + text(length));
+  $('time').textContent = text(at) + ' / ' + text(length);
+}
+
+function setPlaying(on) {
+  playing = on;
+  $('play').textContent = on ? 'Pause' : at >= length ? 'Replay' : 'Play';
+  if (on) { if (at >= length) show(0); last = performance.now(); requestAnimationFrame(tick); }
+}
+
+function tick(now) {
+  if (!playing) return;
+  show(at + now - last);
+  last = now;
+  if (at >= length) return setPlaying(false);
+  requestAnimationFrame(tick);
+}
+
+function save(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+const VIDEO = window.MediaRecorder && canvas.captureStream &&
+  ['video/mp4;codecs=avc1.640033', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+
+async function saveVideo() {
+  if (saving) return;
+  saving = true;
+  $('video').disabled = $('seek').disabled = $('play').disabled = true;
+  setPlaying(false);
+  show(0);
+  // Most sites refuse video wider than 1920 pixels, and encoders need even sizes.
+  const out = document.createElement('canvas'), octx = out.getContext('2d', { alpha: false });
+  const fit = Math.min(1, 1920 / canvas.width, 1200 / canvas.height);
+  out.width = Math.round(canvas.width * fit / 2) * 2;
+  out.height = Math.round(canvas.height * fit / 2) * 2;
+  octx.imageSmoothingQuality = 'high';
+  octx.fillStyle = '#0b0c0f';
+  const copy = () => {
+    const k = Math.min(out.width / canvas.width, out.height / canvas.height), w = canvas.width * k, h = canvas.height * k;
+    octx.fillRect(0, 0, out.width, out.height);
+    octx.drawImage(canvas, (out.width - w) / 2, (out.height - h) / 2, w, h);
+  };
+  copy();
+  const recorder = new MediaRecorder(out.captureStream(30), { mimeType: VIDEO, videoBitsPerSecond: 12e6 }), parts = [];
+  recorder.ondataavailable = e => parts.push(e.data);
+  const stopped = new Promise(done => recorder.onstop = done);
+  recorder.start(1000);
+  const start = performance.now();
+  await new Promise(done => {
+    const step = now => {
+      const ms = now - start;
+      show(ms);
+      copy();
+      $('video').textContent = 'Saving ' + Math.min(99, Math.floor(100 * ms / (length + 2500))) + '%';
+      if (ms < length + 2500) requestAnimationFrame(step); else done();
+    };
+    requestAnimationFrame(step);
+  });
+  recorder.stop();
+  await stopped;
+  save(new Blob(parts, { type: VIDEO.split(';')[0] }), 'bloodsport.' + (VIDEO.startsWith('video/mp4') ? 'mp4' : 'webm'));
+  $('video').textContent = 'Save video';
+  $('video').disabled = $('seek').disabled = $('play').disabled = false;
+  saving = false;
+  setPlaying(false);
+}
+
+$('task').textContent = D.task;
+document.title = D.title;
+const won = D.agents.find(a => a.name === D.winner);
+$('result').append(...(won ? [Object.assign(document.createElement('b'), { textContent: won.name + ' won in ' + won.time }), D.check ? ', checked with ' + D.check : ''] : ['No winner']));
+canvas.setAttribute('aria-label', 'Recording of ' + D.agents.map(a => a.name).join(' and ') + ' racing. ' + $('result').textContent + '.');
+for (const a of D.agents) {
+  const tr = $('agents').insertRow();
+  [a.name, a.result, a.time, a.changes].forEach(v => tr.insertCell().textContent = v);
+  tr.cells[0].style.color = a.color;
+}
+for (const [ms, slot] of D.marks) {
+  const m = document.createElement('span');
+  m.style.left = 100 * ms / Math.max(1, length) + '%';
+  m.style.background = D.agents[slot].color;
+  $('marks').append(m);
+}
+$('about').append(D.speed > 1.05 ? 'Played ' + D.speed.toFixed(1) + ' times faster, with idle time cut. ' : '', 'Recorded with ');
+$('about').append(Object.assign(document.createElement('a'), { href: D.home, textContent: 'Bloodsport', rel: 'noreferrer' }), '.');
+$('seek').max = length;
+$('seek').oninput = e => { setPlaying(false); show(+e.target.value); setPlaying(false); };
+$('play').onclick = () => setPlaying(!playing);
+canvas.onclick = () => { if (!saving) setPlaying(!playing); };
+$('video').onclick = saveVideo;
+$('video').hidden = !VIDEO;
+$('image').onclick = () => canvas.toBlob(b => save(b, 'bloodsport.png'));
+addEventListener('keydown', e => {
+  if (saving || e.target.matches('button, input') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === ' ') { e.preventDefault(); setPlaying(!playing); }
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); setPlaying(false); show(at + (e.key === 'ArrowRight' ? 2000 : -2000)); setPlaying(false); }
+});
+show(0);
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) { show(length); setPlaying(false); } else setPlaying(true);
+</script>
+</body>
+</html>
+"#
+
+/// The whole page around `data`, the replay's JSON.
+pub fn player_page(title: str, data: str) -> str {
+    let safe_title = title.replace("&", "&amp;").replace("<", "&lt;")
+    // `<` only appears inside JSON strings, where this escape means the same and can't end the script.
+    let safe_data = data.replace("<", "\\u003c")
+    std.text.join([PLAYER_HEAD, "<title>$safe_title</title>\n", PLAYER_CSS, PLAYER_BODY, safe_data, PLAYER_JS], "")
+}

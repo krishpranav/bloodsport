@@ -25,3 +25,11 @@ test "plural picks the right word" {
     assert plural(0, "file", "files") == "0 files"
     assert plural(2, "file", "files") == "2 files"
 }
+
+test "durations read naturally at every size" {
+    assert duration_text(0) == "0.0 s"
+    assert duration_text(5_190 * NS_PER_MS) == "5.1 s"
+    assert duration_text(59_999 * NS_PER_MS) == "59.9 s"
+    assert duration_text(60 * NS_PER_SEC) == "1 min 0 s"
+    assert duration_text(3_780 * NS_PER_SEC) == "1 h 3 min"
+}

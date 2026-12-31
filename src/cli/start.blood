@@ -67,7 +67,7 @@ pub fn summary(end: RaceEnd, saved: Vec<Option<str>>, problems: Vec<str>) -> str
     let lines: Vec<str> = [""]
     if race.winner() is .Some(slot) {
         let f = race.fighters[slot]
-        lines.push("  ${f.agent.label} won in ${clock_text(f.finish_ns ?? 0)}.")
+        lines.push("  ${f.agent.label} won in ${duration_text(f.finish_ns ?? 0)}.")
     } else {
         lines.push("  No winner.")
     }
@@ -85,7 +85,8 @@ pub fn summary(end: RaceEnd, saved: Vec<Option<str>>, problems: Vec<str>) -> str
     }
     for p in problems { lines.push("  $p") }
     lines.push("")
-    lines.push("  Delete the race's folders with: bloodsport clean")
+    lines.push("  Watch it again or share it:  bloodsport replay")
+    lines.push("  Delete the race's folders:   bloodsport clean")
     lines.push("")
     std.text.join(lines, "\n")
 }
@@ -113,7 +114,7 @@ fails { BadInput, GitError, std.sys.IoError } {
         std.sys.Stdio.write_out("  Running setup in ${plural(race.fighters.len(), "worktree", "worktrees")}...\n")?
         run_setup(race, command)?
     }
-    let end = run_race(move race)?
+    let end = run_race(move race, "$dir/recording")?
     let (saved, problems) = save_all(mut end.race)
     write_record(repo.root, record_of(end.race, saved, end.kept, true))?
     std.sys.Stdio.write_out(summary(end, saved, problems))?
