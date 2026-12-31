@@ -87,7 +87,7 @@ pub fn summary(end: RaceEnd, saved: Vec<Option<str>>, problems: Vec<str>) -> str
         }
     }
     for p in problems { lines.push("  $p") }
-    if !end.is_recorded { lines.push("  The recording stops before the race does, so its replay will too. The disk may be full.") }
+    if !end.is_recorded { lines.push("  The recording stops before the race does, so its replay will too: it reached ${MAX_RECORDING / 1_000_000} MB, or the disk is full.") }
     lines.push("")
     lines.push("")
     std.text.join(lines, "\n")

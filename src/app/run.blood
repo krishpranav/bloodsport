@@ -182,7 +182,7 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
         apply_arena(mut a, mut ptys, lines, mut rec, now - started)
         if now >= next_tick {
             next_tick = now + TICK_NS
-            if !rec.flush(false) { a.say("recording stopped: the disk may be full", now - started) }
+            if !rec.flush(false) { a.say("recording stopped: it couldn't be written", now - started) }
             is_stale = true
         }
         is_stale = is_stale || handled > 0
