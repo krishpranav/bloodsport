@@ -83,11 +83,12 @@ secrets never reach the file.
 
 ### 5. Launch
 
-- [ ] `bloodsport demo`: a full race with scripted agents, no accounts, no tokens
-- [ ] `bloodsport stats`: wins and times from your own races
-- [ ] CI on macOS and Linux, release builds, one-line install with checksums
-- [ ] README with a real recording and measured speed
-- [ ] Public leaderboard format, filled only with real submitted races
+- [x] `bloodsport demo`: a full race with scripted agents, no accounts, no tokens
+- [x] `bloodsport stats`: wins and times from your own races
+- [x] CI on macOS and Linux, release builds, one-line install with checksums
+- [ ] First release published, and the one-line install tried from it
+- [x] README with a real recording and measured speed
+- [x] Public leaderboard format, filled only with real submitted races
 
 **Done when** someone with nothing but git can install it and watch a race in
 under a minute.

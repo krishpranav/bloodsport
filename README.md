@@ -3,23 +3,116 @@
 Make your coding agents fight over the same task. Watch the race live, keep the
 winner's code.
 
+![Two agents side by side in a terminal. One finishes first but fails the check; the other passes and wins.](docs/demo.gif)
+
+*The built-in demo: two scripted agents, a real repository and a real check.*
+
 ```sh
 bloodsport "fix the login bug" --agents claude,codex --check "npm test"
 ```
 
 Each agent gets its own git worktree and its own live terminal. The first one to
-pass your check wins. You review the diff and decide whether to keep it.
+pass your check wins. You read the diff and decide whether to keep it.
 
-Written in [Blood](https://github.com/anomalyco/blood). **Under construction:**
-see [the build plan](docs/PLAN.md) for what works so far.
+## Install
+
+The first release isn't out yet, so for now [build it from source](#build-from-source).
+After that, this will be enough:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/krishpranav/bloodsport/main/install.sh | sh
+bloodsport demo
+```
+
+The script checks the download against its published checksum, puts one program
+in `~/.local/bin`, and changes nothing else. There are builds for Macs with Apple
+silicon and for Linux on x86-64 and ARM. You need git, and an agent or two for
+real races. The demo needs no agents, accounts or tokens.
+
+## Race
+
+```sh
+bloodsport "add dark mode"                                  # the first two agents you have
+bloodsport "fix the flaky test" -c "npm test" --setup "npm ci"
+bloodsport "speed up parse()" -a claude:opus,claude:sonnet  # two models of one agent
+bloodsport "port this to Go" -a claude,mine=./my-agent.sh   # your own command
+```
+
+Bloodsport knows `claude`, `codex`, `gemini` and `opencode`, and runs up to four
+at once. Your own command gets the task as its last argument.
+
+| Key | |
+|---|---|
+| `enter` | Type to the agent, for example to answer its questions. `ctrl-]` stops typing |
+| `tab`, `1`–`4` | Choose an agent |
+| `z` | Fill the screen with one agent |
+| `d` | Read an agent's changes |
+| `k` | Keep an agent's code |
+| `q` | Stop the race |
+
+**How a winner is chosen.** When an agent goes quiet, its files are checked with
+your command. The first agent to pass wins, and its time stops. An agent that
+edited existing tests is marked, since that's one way to pass. Without `--check`
+there's no automatic winner: you pick.
+
+**What happens to the code.** The code you keep is put in your folder, staged but
+not committed. Everyone else's is saved in git too, under `refs/bloodsport/`.
+`bloodsport clean` deletes finished races' folders and leaves that saved work alone.
+
+## Share
+
+```sh
+bloodsport replay   # the newest race as one web page, which also saves video
+bloodsport stats    # who wins your races, and how fast
+```
+
+A replay is a single file that works offline. Bloodsport uploads nothing. It
+hides what looks like a secret, tells you what it hid, and **can miss some, so
+watch a replay through before you share it.**
+
+Got a few races behind you? Add them to the [leaderboard](docs/LEADERBOARD.md).
+
+## Before you race
+
+- **Races cost tokens.** Every agent does the whole task. Bloodsport asks before it starts.
+- **A worktree isn't a sandbox.** It keeps agents out of each other's files, but
+  they run as you and can reach the rest of your computer. Each agent keeps its
+  own permission prompts, and Bloodsport never turns them off.
+- **Only committed work takes part.** Agents start from your last commit.
+- **Races are recorded** in `.bloodsport/` in your project, which git ignores.
+  What the agents print is in there, secrets included, until you run `bloodsport clean`.
+
+## Speed
+
+Measured on an Apple M2 Pro in a 200x50 terminal with two agents:
+
+| | |
+|---|---|
+| Typing a letter to an agent and seeing it | 2.3 ms, 2.5 ms at worst |
+| Pressing a key such as `q` and seeing the result | 0.4 ms, 1.7 ms at worst |
+| Drawing a frame after both agents filled their screens | 0.08 ms |
+| Waiting on quiet agents | 0.4% of one core, 5 MB of memory |
+| Program size | 2.9 MB |
+
+These are medians without your terminal's own drawing time. Repeat them with
+`scripts/speed.py build/bloodsport` and `blood bench`.
 
 ## Build from source
 
-You need git, [Blood](https://github.com/anomalyco/blood) 0.0.28 and Clang 16 or newer.
+Bloodsport is written in [Blood](https://github.com/anomalyco/blood). You need
+git, Blood 0.0.28 and Clang 16 or newer.
 
 ```sh
-blood build bloodsport.main --release -o bloodsport
+git clone https://github.com/krishpranav/bloodsport && cd bloodsport
+scripts/install-blood.sh           # skip this if you have Blood
+export PATH="$HOME/.blood/bin:$PATH"
+blood build --release -o bloodsport
+./bloodsport demo
 ```
+
+If the build picks up an old Clang on a Mac, put `BLOOD_CC=/usr/bin/clang` in front.
+Run the tests with `blood test`, `scripts/e2e.sh ./bloodsport` and
+`scripts/e2e-demo.sh ./bloodsport`; the last two need tmux.
 
 ## License
 

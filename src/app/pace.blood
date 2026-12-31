@@ -1,0 +1,25 @@
+/// Decides when the next frame may be drawn: smooth and cheap normally, quick just after a key.
+namespace bloodsport
+
+/// Shortest time between frames while nobody is typing: about 60 a second.
+pub const FRAME_NS: u64 = 16_000_000
+/// Shortest time between frames just after a key or click.
+pub const QUICK_FRAME_NS: u64 = 2_000_000
+/// How long "just after" lasts. An agent's answer to a key nearly always comes within it.
+pub const QUICK_NS: u64 = 60_000_000
+
+pub struct Pace { priv last_frame: Option<u64>, priv quick_until: u64 }
+
+pub fn Pace.new() -> Pace { Pace { last_frame: .None, quick_until: 0 } }
+
+/// The earliest time for the next frame.
+pub fn Pace.next_frame(p: Pace) -> u64 {
+    let last = p.last_frame ?? return 0
+    last + if last < p.quick_until { QUICK_FRAME_NS } else { FRAME_NS }
+}
+
+/// Notes that a frame was drawn.
+pub fn Pace.drew(mut p: Pace, now_ns: u64) { p.last_frame = .Some(now_ns) }
+
+/// Notes that the user did something, so what comes of it should show at once.
+pub fn Pace.on_input(mut p: Pace, now_ns: u64) { p.quick_until = now_ns + QUICK_NS }

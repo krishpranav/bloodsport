@@ -2,10 +2,6 @@
 /// It sleeps until a key, a worker or a timer wakes it.
 namespace bloodsport
 
-/// Shortest time between frames.
-priv const FRAME_NS: u64 = 16_000_000
-/// Shortest time between frames when the user pressed something.
-priv const INPUT_FRAME_NS: u64 = 4_000_000
 /// How often the clock and spinners move and exits are noticed.
 priv const TICK_NS: u64 = 100_000_000
 /// Most events handled before the screen gets a turn, so a flood can't freeze it.
@@ -168,7 +164,7 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
     rec.seated(a.seat(), 0)
     let frame = 0u64
     let is_stale = true
-    let next_frame = started
+    let pace = Pace.new()
     let next_tick = started
     while !a.is_over && host.is_tty() {
         let handled = 0u64
@@ -186,13 +182,13 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
             is_stale = true
         }
         is_stale = is_stale || handled > 0
-        if is_stale && now >= next_frame {
+        if is_stale && now >= pace.next_frame() {
             frame += 1
             if !show_frame(mut a, mut screen, mut host, frame, now - started) { return }
             is_stale = false
-            next_frame = now + FRAME_NS
+            pace.drew(now)
         }
-        let wake_at = screen.wait_deadline(if is_stale { next_frame } else { next_tick })
+        let wake_at = screen.wait_deadline(if is_stale { pace.next_frame() } else { next_tick })
         let after = std.perf.now_ns()
         let wait_ns: u64 = if handled == EVENTS_PER_TURN { 0 } else { wake_at.saturating_sub(after) }
         let ready = wake.wait_host(mut host, -1, wait_ns.to_i64())
@@ -207,8 +203,7 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
         if is_ready || (screen.esc_due != 0 && std.perf.now_ns() >= screen.esc_due) {
             if !read_input(mut a, mut screen, mut host, mut rec, is_ready, at) { return }
             is_stale = true
-            // What the user does shows at once, not at the next regular frame.
-            next_frame = std.num.min(next_frame, next_frame + INPUT_FRAME_NS - FRAME_NS)
+            pace.on_input(std.perf.now_ns())
         }
         a.resize(screen.cols.to_u64(), screen.rows.to_u64(), at)
         rec.seated(a.seat(), at)
