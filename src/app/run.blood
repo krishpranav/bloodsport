@@ -189,8 +189,7 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
             pace.drew(now)
         }
         let wake_at = screen.wait_deadline(if is_stale { pace.next_frame() } else { next_tick })
-        let after = std.perf.now_ns()
-        let wait_ns: u64 = if handled == EVENTS_PER_TURN { 0 } else { wake_at.saturating_sub(after) }
+        let wait_ns: u64 = if handled == EVENTS_PER_TURN { 0 } else { wake_at.saturating_sub(std.perf.now_ns()) }
         let ready = wake.wait_host(mut host, -1, wait_ns.to_i64())
         if ready < 0 { return }
         let at = std.perf.now_ns() - started
@@ -202,8 +201,8 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
         let is_ready = (ready & terminal.WAIT_INPUT) != 0
         if is_ready || (screen.esc_due != 0 && std.perf.now_ns() >= screen.esc_due) {
             if !read_input(mut a, mut screen, mut host, mut rec, is_ready, at) { return }
-            is_stale = true
             pace.on_input(std.perf.now_ns())
+            is_stale = true
         }
         a.resize(screen.cols.to_u64(), screen.rows.to_u64(), at)
         rec.seated(a.seat(), at)

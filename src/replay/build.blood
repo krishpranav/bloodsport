@@ -40,11 +40,22 @@ priv fn learn_all(record: RaceRecord, data: [u8], times: Vec<u64>, mut known: Kn
     found
 }
 
-priv fn count_kinds(found: Map<str, SecretKind>) -> Vec<(SecretKind, u64)> {
+/// Most findings compared with each other. Past it, pieces of one secret count separately.
+priv const MAX_COMPARED: u64 = 2_000
+
+/// How many secrets of each kind were found. Pieces of another finding, like a token that was still
+/// being typed, don't count again.
+pub fn count_kinds(found: Map<str, SecretKind>) -> Vec<(SecretKind, u64)> {
+    let texts = found.keys()
     let counts: Vec<(SecretKind, u64)> = []
     for kind in [SecretKind.Token, .Assigned, .Known, .PrivateKey, .Email, .User] {
         let n = 0u64
-        for k in found.values() { if k == kind { n += 1 } }
+        for text in texts {
+            let of_kind = (try found.get(text)) is .Ok(k) && k == kind
+            if !of_kind { continue }
+            let is_piece = texts.len() <= MAX_COMPARED && texts.any({ other => other.len() > text.len() && other.contains(text) })
+            if !is_piece { n += 1 }
+        }
         if n > 0 { counts.push((kind, n)) }
     }
     counts

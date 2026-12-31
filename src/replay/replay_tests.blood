@@ -117,7 +117,7 @@ test "a replay's frames rebuild the live screen cell for cell" {
         let times = plan_frames(entries).times
         let writer = FrameWriter.new()
         let wants: Vec<str> = []
-        play_frames(sample_record(), move entries, times, { mut a, mut g, now =>
+        play_frames(sample_record(), move entries, times, { mut _, mut g, now =>
             let before = writer.count
             writer.add(g, now)
             // Only a screen that looks the same may be left out.

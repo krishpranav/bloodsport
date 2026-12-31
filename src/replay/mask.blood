@@ -50,20 +50,89 @@ priv fn areas_of(a: Arena) -> Vec<(u64, u64, u64, u64)> {
     areas
 }
 
+/// Most cells between wrapped text and the edge or border beside it.
+priv const EDGE_ROOM: u64 = 5
+
+/// Whether text ending at `end` stopped for lack of room: nothing follows it but a box's border or
+/// the edge of the terminal, close by.
+priv fn is_cut_off(b: [u8], end: u64) -> bool {
+    let border = b.len()
+    for i in end..b.len() {
+        if is_token(b[i]) { return false }
+        if border == b.len() && b[i] != ' ' { border = i }
+    }
+    border - end <= EDGE_ROOM
+}
+
+/// Whether `run` reads like an ordinary word: no digits, and capitals only in front.
+priv fn is_wordlike(run: [u8]) -> bool {
+    for i: u64 in 0..run.len() {
+        if is_digit(run[i]) || (i > 0 && run[i] >= 'A' && run[i] <= 'Z') { return false }
+    }
+    true
+}
+
+/// Where a token cut off on the line before goes on in `b`. Leftovers too short to judge count, so
+/// at worst a short word is hidden too.
+priv fn continuation(b: [u8]) -> Option<(u64, u64)> {
+    let from = run_end(b, 0, { c => !is_token(c) })
+    let to = run_end(b, from, is_token)
+    if from == to || from > EDGE_ROOM || (to - from >= GRAM && is_wordlike(b[from..to])) { return .None }
+    .Some((from, to))
+}
+
+/// The end of the last run of token characters in `b`, or 0.
+priv fn last_token_end(b: [u8]) -> u64 {
+    let end = b.len()
+    while end > 0 && !is_token(b[end - 1]) { end -= 1 }
+    end
+}
+
+/// Text that an agent wrapped inside a box or margin, put back together without the borders between
+/// its rows. Rows that weren't wrapped are left out, because `lines_of` has them.
+priv fn unwrapped_lines_of(g: terminal.Grid, x: u64, y: u64, w: u64, h: u64) -> Vec<Line> {
+    let rows: Vec<Line> = []
+    for row in y..y + h {
+        let line = Line { bytes: [], cells: [] }
+        add_cells(mut line, g, row, x, x + w)
+        rows.push(line)
+    }
+    let lines: Vec<Line> = []
+    let first = 0u64
+    while first + 1 < h {
+        let end = last_token_end(rows[first].bytes)
+        let line = Line { bytes: [], cells: [] }
+        add_cells(mut line, g, y + first, x, x + end)
+        let last = first
+        while last + 1 < h && end > 0 && is_cut_off(rows[last].bytes, end) {
+            let .Some((from, to)) = continuation(rows[last + 1].bytes) else { break }
+            last += 1
+            add_cells(mut line, g, y + last, x + from, x + to)
+            end = to
+        }
+        if last > first { lines.push(line) }
+        first = std.num.max(last, first + 1)
+    }
+    lines
+}
+
 /// Calls `on_hidden` for every finding on screen, with the text it covers and its cells.
 priv fn each_secret(a: Arena, g: terminal.Grid, known: Known, on_hidden: |SecretKind, [u8], [(u64, u64)]|) {
     for area in areas_of(a) {
         let (x, y, w, h) = area
         let lines = lines_of(g, x, y, w, h)
-        for l in lines {
-            for found in find_secrets(l.bytes, known) {
-                on_hidden(found.kind, l.bytes[found.from..found.to], l.cells[found.from..found.to])
-            }
-        }
+        for l in lines { each_in_line(l, known, on_hidden) }
+        for l in unwrapped_lines_of(g, x, y, w, h) { each_in_line(l, known, on_hidden) }
         for entry in find_private_keys([l.bytes.clone() for l in lines]) {
             let (n, found) = entry
             on_hidden(found.kind, lines[n].bytes[found.from..found.to], lines[n].cells[found.from..found.to])
         }
+    }
+}
+
+priv fn each_in_line(l: Line, known: Known, on_hidden: |SecretKind, [u8], [(u64, u64)]|) {
+    for found in find_secrets(l.bytes, known) {
+        on_hidden(found.kind, l.bytes[found.from..found.to], l.cells[found.from..found.to])
     }
 }
 

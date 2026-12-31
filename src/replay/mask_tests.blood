@@ -1,0 +1,91 @@
+namespace bloodsport
+
+/// What's on screen after masking when agent 0 prints `text` in a 100x60 race, learning first as a
+/// replay does.
+priv fn masked_screen(text: str) -> str {
+    let a = arena_of(100, 60)
+    let g = terminal.new_grid(100, 60)
+    feed(mut a, 0, text, 0)
+    a.draw(mut g, 0)
+    let known = Known.none()
+    let found: Map<str, SecretKind> = Map.new()
+    learn_screen(a, g, mut known, mut found)
+    mask_screen(a, mut g, known)
+    screen_text(g)
+}
+
+/// A made-up token with no repeating part, so that knowing one half says nothing about the other.
+priv fn long_token(len: u64) -> str {
+    let alphabet = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    let out = "ghp_"
+    let seed = 7u64
+    for _ in 0..len {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let at = seed / 65536 % alphabet.len()
+        out.push(alphabet[at..at + 1])
+    }
+    out
+}
+
+test "a token wrapped inside a box or margin is hidden to its end" {
+    let width = arena_of(100, 60).pane_size(0).0
+    let room = width - 4
+    let token = long_token(room + 10)
+    let first = token[0..room - 7].clone()
+    let rest = token[room - 7..token.len()].clone()
+    let gap = " ".repeat(room - rest.len())
+    let boxed = masked_screen("│ token: $first │\r\n│ $rest$gap │\r\nordinary words stay\r\n")
+    assert !boxed.contains(rest)
+    assert !boxed.contains(rest[0..6])
+    assert boxed.contains("ordinary words stay")
+    let margin = masked_screen("  token: $first\r\n  $rest\r\n")
+    assert !margin.contains(rest[0..6])
+}
+
+test "words under a hidden token stay readable when it wasn't wrapped" {
+    let token = long_token(24)
+    let text = masked_screen("$token\r\nreadable words\r\n")
+    assert !text.contains(token)
+    assert text.contains("readable words")
+}
+
+test "a token wrapped twice in a narrow box is hidden to its end" {
+    let token = long_token(50)
+    let text = masked_screen("╭──────────────────────╮\r\n│ ${token[0..20]} │\r\n│ ${token[20..40]} │\r\n│ ${token[40..54]}       │\r\n│ plain words          │\r\n")
+    for i: u64 in 0..54 - 6 { assert !text.contains(token[i..i + 6]) }
+    assert text.contains("plain words")
+    assert text.contains("╭──")
+}
+
+test "a secret counts once, however many pieces of it were seen" {
+    let found: Map<str, SecretKind> = Map.new()
+    let token = long_token(30)
+    for len: u64 in 12..=token.len() { let _ = found.insert(token[0..len].clone(), .Token) }
+    let _ = found.insert(token[10..22].clone(), .Known)
+    let _ = found.insert("jane@example.com", .Email)
+    assert count_kinds(found) == [(SecretKind.Token, 1u64), (SecretKind.Email, 1u64)]
+}
+
+/// `token` as an agent would print it, broken every `room` characters between `left` and `right`.
+priv fn wrapped(token: str, room: u64, left: str, right: str) -> str {
+    let out = ""
+    let at = 0u64
+    while at < token.len() {
+        let end = std.num.min(at + room, token.len())
+        out.push("$left${token[at..end]}${" ".repeat(room - (end - at))}$right\r\n")
+        at = end
+    }
+    out
+}
+
+test "no six characters of a token show, whatever box or margin it's wrapped in" {
+    let token = long_token(90)
+    let screens: Vec<str> = []
+    for room: u64 in 10..=92 { screens.push(wrapped(token, room, "│ ", " │")) }
+    for margin: u64 in 0..=4 { screens.push(wrapped(token, 100 - 2 * margin, " ".repeat(margin), "")) }
+    screens.push(wrapped(token, 40, "| ", " |"))
+    for screen in screens {
+        let text = masked_screen(screen)
+        for i: u64 in 0..token.len() - 6 { assert !text.contains(token[i..i + 6]) }
+    }
+}
