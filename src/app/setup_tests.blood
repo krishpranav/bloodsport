@@ -1,0 +1,46 @@
+namespace bloodsport
+
+test "a prepared race has one clean worktree per agent and leaves the repository clean" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = seed_repo(tmp.path())?
+        let id = new_race_id(repo.root)
+        let race = prepare_race(repo, id, "t", .None, parse_agents("claude,codex,codex", "t")?)?
+        assert race.fighters.len() == 3
+        for f in race.fighters {
+            assert std.sys.Fs.read_text("${f.path}/app.txt")? == "one\ntwo\nthree\n"
+            assert measure(f.path, race.base)?.files == 0
+        }
+        assert !Repo.open(repo.root)?.is_dirty
+        assert new_race_id(repo.root) != id || id.len() > 0
+    }
+}
+
+test "the setup command runs in each worktree, and its failure names the agent" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = seed_repo(tmp.path())?
+        let race = prepare_race(repo, "r1", "t", .None, parse_agents("claude,codex", "t")?)?
+        run_setup(race, "pwd > where.txt")?
+        for f in race.fighters { assert std.sys.Fs.read_text("${f.path}/where.txt")?.contains(f.agent.slug) }
+        let why = try { run_setup(race, "case $$PWD in *codex) exit 3;; esac")?; "" } catch { BadInput { why } => why }
+        assert why.contains("codex")
+    }
+}
+
+test "a check reports passes, exit codes and timeouts, and saves its output" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let log = "${tmp.path()}/log"
+        assert run_check(tmp.path(), "echo out; echo err >&2", log, NS_PER_SEC * 20, { => false })? == .Passed
+        assert std.sys.Fs.read_text(log)? == "out\nerr\n"
+        assert run_check(tmp.path(), "exit 7", log, NS_PER_SEC * 20, { => false })? == .Failed { code: 7 }
+        assert run_check(tmp.path(), "sleep 30", log, NS_PER_SEC / 4, { => false })? == .TimedOut
+        let before = std.perf.now_ns()
+        assert run_check(tmp.path(), "sleep 30 & sleep 30", log, NS_PER_SEC * 60, { => true })? == .TimedOut
+        assert std.perf.now_ns() - before < NS_PER_SEC * 5
+    }
+}

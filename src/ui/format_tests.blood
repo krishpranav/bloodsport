@@ -1,0 +1,27 @@
+namespace bloodsport
+
+test "clock counts tenths, then hours" {
+    assert clock_text(0) == "00:00.0"
+    assert clock_text(99 * NS_PER_MS) == "00:00.0"
+    assert clock_text(134_350 * NS_PER_MS) == "02:14.3"
+    assert clock_text(3_599_999 * NS_PER_MS) == "59:59.9"
+    assert clock_text(3_600_000 * NS_PER_MS) == "1:00:00"
+    assert clock_text(45_296_000 * NS_PER_MS) == "12:34:56"
+}
+
+test "counts never need more than five characters" {
+    assert count_text(0) == "0"
+    assert count_text(999) == "999"
+    assert count_text(1_000) == "1.0k"
+    assert count_text(9_999) == "9.9k"
+    assert count_text(10_000) == "10k"
+    assert count_text(999_999) == "999k"
+    assert count_text(1_250_000) == "1.2m"
+    assert count_text(42_000_000) == "42m"
+}
+
+test "plural picks the right word" {
+    assert plural(1, "file", "files") == "1 file"
+    assert plural(0, "file", "files") == "0 files"
+    assert plural(2, "file", "files") == "2 files"
+}

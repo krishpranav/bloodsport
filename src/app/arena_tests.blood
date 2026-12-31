@@ -1,0 +1,169 @@
+namespace bloodsport
+
+priv const SEC2: u64 = NS_PER_SEC
+
+priv fn arena_of(cols: u64, rows: u64) -> Arena {
+    let race = Race { id: "r", task: "t", check: .Some("true"), base: "b", fighters: [] }
+    for name in ["claude", "codex"] {
+        race.fighters.push(Fighter.new(Agent { label: name.clone(), slug: name.clone(), program: name.clone(), args: [] }, "/x"))
+    }
+    Arena.new(move race, cols, rows)
+}
+
+priv fn feed(mut a: Arena, slot: u64, text: str, now_ns: u64) {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    a.on_event(.Output { slot, bytes }, now_ns)
+}
+
+priv fn key_code(code: u32) -> KeyPress { KeyPress { code, mods: 0, kind: terminal.KEY_PRESS, key: 0, us_key: .None } }
+
+priv fn sent_to(mut a: Arena, slot: u64) -> str {
+    let out = std.text.from_utf8_lossy(a.links[slot].outbox.view_of())
+    a.links[slot].outbox.clear()
+    out
+}
+
+test "terminals match their panes from the start" {
+    let a = arena_of(161, 40)
+    assert a.panes[0].term.cols() == 80
+    assert a.panes[1].term.cols() == 80
+    assert a.panes[0].term.rows() == a.view.layout(161, 40, 2).panes[0].body.h.to_u64()
+}
+
+test "keys reach only the focused agent, and only while typing" {
+    let a = arena_of(161, 40)
+    a.on_key(key_code('x'), 0)
+    assert sent_to(mut a, 0) == ""
+    a.on_key(key_code(ui.tokens.KEY_ENTER), 0)
+    assert a.view.is_typing
+    a.on_key(key_code('q'), 0)
+    a.on_key(key_code('2'), 0)
+    assert sent_to(mut a, 0) == "q2"
+    assert sent_to(mut a, 1) == ""
+    a.on_key(KeyPress { mods: terminal.MOD_CTRL, ..key_code(']') }, 0)
+    assert !a.view.is_typing
+    assert sent_to(mut a, 0) == ""
+}
+
+test "ctrl-c while typing goes to the agent, and while watching asks before stopping" {
+    let ctrl_c = KeyPress { mods: terminal.MOD_CTRL, ..key_code('c') }
+    let a = arena_of(161, 40)
+    a.run_command(.StartTyping, 0)
+    a.on_key(ctrl_c, 0)
+    assert sent_to(mut a, 0) == "\x03"
+    assert a.view.dialog.is_none()
+    a.on_key(KeyPress { mods: terminal.MOD_CTRL, ..key_code(']') }, 0)
+    a.on_key(ctrl_c, 0)
+    assert a.view.dialog.is_some()
+    assert !a.is_over
+    a.on_key(key_code('n'), 0)
+    assert a.view.dialog.is_none()
+    assert !a.is_over
+    a.on_key(key_code('q'), 0)
+    a.on_key(key_code('y'), 0)
+    assert a.is_over
+}
+
+test "questions agents ask their terminal get answers" {
+    let a = arena_of(161, 40)
+    feed(mut a, 1, "\x1b[6n", SEC2)
+    assert sent_to(mut a, 1) == "\x1b[1;1R"
+    assert sent_to(mut a, 0) == ""
+}
+
+test "zoom resizes the zoomed agent, tells it once, and restores it" {
+    let a = arena_of(161, 40)
+    a.run_command(.ToggleZoom, SEC2)
+    assert a.panes[0].term.cols() == 161
+    assert a.links[0].new_size.is_some()
+    assert a.panes[1].term.cols() == 80
+    assert a.links[1].new_size.is_none()
+    a.run_command(.FocusNext, SEC2)
+    assert a.panes[1].term.cols() == 161
+    a.run_command(.ToggleZoom, SEC2)
+    assert a.panes[0].term.cols() == 80
+    assert a.panes[1].term.cols() == 80
+}
+
+test "a quiet agent redrawing after a resize doesn't count as working" {
+    let a = arena_of(161, 40)
+    feed(mut a, 0, "done", SEC2)
+    a.resize(200, 50, 20 * SEC2)
+    feed(mut a, 0, "redraw", 20 * SEC2 + 1000)
+    assert a.race.fighters[0].last_output_ns == SEC2
+    feed(mut a, 0, "work", 22 * SEC2)
+    assert a.race.fighters[0].last_output_ns == 22 * SEC2
+}
+
+test "a tiny window doesn't resize agents to nothing" {
+    let a = arena_of(161, 40)
+    a.resize(10, 3, SEC2)
+    assert a.panes[0].term.cols() == 80
+    a.resize(161, 40, SEC2)
+    assert a.panes[0].term.cols() == 80
+}
+
+test "the first click picks a pane, the next one starts typing, and outside stops it" {
+    let a = arena_of(161, 40)
+    a.on_mouse(terminal.MOUSE_PRESS, 0, 0, 100, 10, 0)
+    assert a.view.focus == 1
+    assert !a.view.is_typing
+    a.on_mouse(terminal.MOUSE_PRESS, 0, 0, 100, 10, 0)
+    assert a.view.is_typing
+    a.on_mouse(terminal.MOUSE_PRESS, 0, 0, 5, 39, 0)
+    assert !a.view.is_typing
+}
+
+test "the mouse reaches an agent that asked for it, at its own coordinates" {
+    let a = arena_of(161, 40)
+    feed(mut a, 1, "\x1b[?1000h\x1b[?1006h", 0)
+    a.run_command(.Focus { slot: 1 }, 0)
+    a.run_command(.StartTyping, 0)
+    let _ = sent_to(mut a, 1)
+    a.on_mouse(terminal.MOUSE_PRESS, 0, 0, 81, 2, 0)
+    assert sent_to(mut a, 1) == "\x1b[<0;1;1M"
+}
+
+test "the wheel scrolls history without stealing the agent's screen" {
+    let a = arena_of(161, 40)
+    for i: u64 in 0..200 { feed(mut a, 0, "line $i\r\n", 0) }
+    a.on_mouse(terminal.MOUSE_SCROLL_UP, 0, 0, 10, 10, 0)
+    assert a.panes[0].term.viewport_offset() == 3
+    a.on_mouse(terminal.MOUSE_SCROLL_DOWN, 0, 0, 10, 10, 0)
+    assert a.panes[0].term.viewport_offset() == 0
+    a.on_mouse(terminal.MOUSE_SCROLL_UP, 0, 0, 10, 10, 0)
+    a.run_command(.StartTyping, 0)
+    assert a.panes[0].term.viewport_offset() == 0
+}
+
+test "pasted text is wrapped when the agent supports it and never sent while watching" {
+    let a = arena_of(161, 40)
+    a.on_paste("secret")
+    assert sent_to(mut a, 0) == ""
+    feed(mut a, 0, "\x1b[?2004h", 0)
+    a.run_command(.StartTyping, 0)
+    a.on_paste("two\nlines")
+    assert sent_to(mut a, 0) == "\x1b[200~two\nlines\x1b[201~"
+}
+
+test "a whole race plays out: work, check, fail, fix, win" {
+    let a = arena_of(161, 40)
+    feed(mut a, 0, "thinking", SEC2)
+    feed(mut a, 1, "thinking", SEC2)
+    assert a.due_jobs(SEC2 + SEC2 / 2).len() == 0
+    let jobs = a.due_jobs(4 * SEC2)
+    assert jobs.len() == 2
+    assert jobs[0].1.job == .Check
+    a.on_event(.Checked { slot: 0, stat: DiffStat { tree: "a", files: 1 }, end: .Failed { code: 1 }, left: "a" }, 5 * SEC2)
+    a.on_event(.Checked { slot: 1, stat: DiffStat { tree: "b" }, end: .NoChanges, left: "b" }, 5 * SEC2)
+    assert a.race.winner().is_none()
+    feed(mut a, 0, "fixed it", 9 * SEC2)
+    let again = a.due_jobs(12 * SEC2)
+    assert again.len() == 1
+    assert again[0].1.known_tree == "a"
+    a.on_event(.CheckStarted { slot: 0 }, 12 * SEC2)
+    a.on_event(.Checked { slot: 0, stat: DiffStat { tree: "c", files: 1 }, end: .Passed, left: "c" }, 14 * SEC2)
+    assert a.race.winner() == .Some(0)
+    assert a.race.fighters[0].finish_ns == .Some(9 * SEC2)
+}

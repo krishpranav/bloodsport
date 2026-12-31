@@ -1,0 +1,102 @@
+namespace bloodsport
+
+/// A throwaway repository with one commit holding `app.txt` and `tests/app_test.txt`.
+pub fn seed_repo(dir: str) -> Repo needs { std.sys.Process, std.sys.Fs } fails { GitError, BadInput, std.sys.IoError } {
+    let _ = run_git(dir, [], ["init", "--quiet", "-b", "main"])?
+    let _ = run_git(dir, [], ["config", "user.name", "Test"])?
+    let _ = run_git(dir, [], ["config", "user.email", "test@example.com"])?
+    let _ = run_git(dir, [], ["config", "commit.gpgsign", "false"])?
+    std.sys.Fs.make_dir_all("$dir/tests")?
+    std.sys.write_text("$dir/app.txt", "one\ntwo\nthree\n")?
+    std.sys.write_text("$dir/tests/app_test.txt", "expect one\n")?
+    let _ = run_git(dir, [], ["add", "--all"])?
+    let _ = run_git(dir, [], ["commit", "--quiet", "-m", "start"])?
+    Repo.open(dir)?
+}
+
+priv fn why_not_open(dir: str) -> str needs { std.sys.Process } {
+    try { let _ = Repo.open(dir)?; "" } catch { BadInput { why } => why }
+}
+
+test "open explains folders that can't host a race" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert why_not_open(tmp.path()).contains("isn't a git repository")
+        let _ = run_git(tmp.path(), [], ["init", "--quiet"])?
+        assert why_not_open(tmp.path()).contains("no commits yet")
+    }
+}
+
+test "open finds the root and notices uncommitted work" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = seed_repo(tmp.path())?
+        assert !repo.is_dirty
+        assert repo.head.len() == 40
+        let nested = Repo.open("${tmp.path()}/tests")?
+        assert nested.root == repo.root
+        std.sys.write_text("${tmp.path()}/new.txt", "x")?
+        assert Repo.open(tmp.path())?.is_dirty
+    }
+}
+
+test "measure counts new, edited and deleted files without touching the agent's index" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = seed_repo(tmp.path())?
+        let wt = "${tmp.path()}/wt"
+        add_worktree(repo, wt, repo.head)?
+        let clean = measure(wt, repo.head)?
+        assert clean.files == 0
+        std.sys.write_text("$wt/app.txt", "one\n2\nthree\nfour\n")?
+        std.sys.write_text("$wt/new file.txt", "a\nb\n")?
+        std.sys.write_text("$wt/tests/app_test.txt", "expect anything\n")?
+        let stat = measure(wt, repo.head)?
+        assert stat.files == 3
+        assert stat.added == 5
+        assert stat.removed == 2
+        assert stat.tests_changed == 1
+        assert stat.tree != clean.tree
+        assert run_git(wt, [], ["diff", "--cached", "--name-only"])? == ""
+        assert run_git(tmp.path(), [], ["status", "--porcelain", "--", "app.txt", "tests"])? == ""
+    }
+}
+
+test "measure still sees work the agent committed" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = seed_repo(tmp.path())?
+        let wt = "${tmp.path()}/wt"
+        add_worktree(repo, wt, repo.head)?
+        std.sys.write_text("$wt/app.txt", "rewritten\n")?
+        let _ = run_git(wt, [], ["commit", "--quiet", "-am", "agent commit"])?
+        let stat = measure(wt, repo.head)?
+        assert stat.files == 1
+        assert stat.added == 1
+        assert stat.removed == 3
+    }
+}
+
+test "diff-tree output parses, binary files included" {
+    let raw = ":100644 100644 aa bb M\0src/a.rs\0:000000 100644 00 cc A\0tests/new_test.rs\0:100644 000000 dd 00 D\0tests/old_test.rs\0"
+    let stat = parse_diff_tree("${raw}3\t1\tsrc/a.rs\0")
+    assert stat.files == 1
+    assert stat.added == 3
+    assert stat.tests_changed == 1
+    let binary = parse_diff_tree("-\t-\tlogo.png\0")
+    assert binary.files == 1
+    assert binary.added == 0
+}
+
+test "test files are recognised by folder and name" {
+    for path in ["tests/a.py", "src/__tests__/a.js", "a/b.test.ts", "x_test.go", "test_x.py", "Spec/x.rb", "x.spec.tsx", "src/x_tests.blood"] {
+        assert is_test_path(path)
+    }
+    for path in ["src/latest.rs", "contest/a.py", "attest.go", "testing.md", "protest_/x.c"] {
+        assert !is_test_path(path)
+    }
+}

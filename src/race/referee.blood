@@ -1,0 +1,238 @@
+/// Race state and the rules that decide it. Everything here is a pure function of recorded facts
+/// and the time, so every rule can be tested without starting an agent.
+///
+/// Agents are judged by what they do (output, files, the check), never by reading their screens,
+/// because those change with every release.
+namespace bloodsport
+
+/// Silence this long means an agent has stopped working: it's done, or it's waiting for you.
+/// Working agents animate a spinner at least once a second.
+pub const QUIET_NS: u64 = 3_000_000_000
+/// Silence this long without a pass is worth shouting about.
+pub const STUCK_NS: u64 = 60_000_000_000
+/// How often a working agent's files are measured.
+pub const MEASURE_EVERY_NS: u64 = 2_000_000_000
+/// Seconds of output history kept for the activity graph.
+pub const PULSE_LEN: u64 = 24
+
+/// What the check command said about an agent's files.
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    /// The check has not run on this agent's work.
+    None,
+    Running { since_ns: u64 },
+    Passed,
+    Failed { code: u32 },
+    TimedOut,
+}
+
+/// What an agent is doing right now.
+@derive(Copy, Eq, Show)
+pub enum Status {
+    Working,
+    Checking,
+    /// Quiet without having passed: finished its turn, or waiting for an answer.
+    NeedsYou { quiet_ns: u64 },
+    /// Quiet after changing files, in a race with no check.
+    Done,
+    Passed,
+    Exited { code: u32 },
+}
+
+/// One agent's side of the race. Times are nanoseconds since the race began.
+pub struct Fighter {
+    pub agent: Agent,
+    pub path: str,
+    pub last_output_ns: u64 = 0,
+    pub stat: DiffStat = DiffStat {},
+    pub verdict: Verdict = .None,
+    /// Git tree that passed, saved before the check ran so its leftovers aren't included.
+    pub passed_tree: str = "",
+    /// When the agent finished the work that passed (or, with no check, its latest work).
+    pub finish_ns: Option<u64> = .None,
+    pub exit_code: Option<u32> = .None,
+    /// A background job for this agent is running; there is never more than one.
+    pub is_job_running: bool = false,
+    pub measured_at_ns: u64 = 0,
+    /// `last_output_ns` when the last check started, so each quiet spell is checked once.
+    pub checked_output_ns: Option<u64> = .None,
+    /// Whether the running job is a check, from its first look at the files to its result.
+    pub is_check_running: bool = false,
+    /// The files as the last check left them; the same files aren't checked twice.
+    pub known_tree: str = "",
+    /// Bytes of output in each of the last `PULSE_LEN` seconds, by second modulo its length.
+    pub pulse: [u32; 24] = [0; 24],
+    pub pulse_second: u64 = 0,
+}
+
+/// The whole race.
+pub struct Race {
+    pub id: str,
+    pub task: str,
+    pub check: Option<str>,
+    pub base: str,
+    pub fighters: Vec<Fighter>,
+}
+
+/// Background work the referee wants done for one agent.
+@derive(Copy, Eq, Show)
+pub enum Job { Measure, Check }
+
+pub fn Fighter.new(agent: Agent, path: str) -> Fighter {
+    Fighter { agent: agent.clone(), path: path.clone() }
+}
+
+/// Moves the activity graph on to the second `now_ns` falls in, clearing seconds that passed.
+priv fn advance_pulse(mut f: Fighter, now_ns: u64) {
+    let second = now_ns / NS_PER_SEC
+    if second <= f.pulse_second { return }
+    let steps = std.num.min(second - f.pulse_second, PULSE_LEN)
+    for back in 0..steps { f.pulse[(second - back) % PULSE_LEN] = 0 }
+    f.pulse_second = second
+}
+
+/// Records `bytes` of output from the agent.
+pub fn Fighter.saw_output(mut f: Fighter, bytes: u64, now_ns: u64) {
+    advance_pulse(mut f, now_ns)
+    let slot = f.pulse_second % PULSE_LEN
+    f.pulse[slot] = std.num.min(f.pulse[slot].to_u64() + bytes, 0xFFFF_FFFF).to_u32()
+    f.last_output_ns = std.num.max(f.last_output_ns, now_ns)
+}
+
+/// Bytes of output `seconds_ago` (`0` is the current second).
+pub fn Fighter.pulse_at(f: Fighter, now_ns: u64, seconds_ago: u64) -> u32 {
+    let second = now_ns / NS_PER_SEC
+    if seconds_ago > second || seconds_ago >= PULSE_LEN { return 0 }
+    let wanted = second - seconds_ago
+    if wanted > f.pulse_second || f.pulse_second - wanted >= PULSE_LEN { return 0 }
+    f.pulse[wanted % PULSE_LEN]
+}
+
+pub fn Fighter.is_quiet(f: Fighter, now_ns: u64) -> bool {
+    f.exit_code.is_some() || now_ns.saturating_sub(f.last_output_ns) >= QUIET_NS
+}
+
+/// What `f` is doing at `now_ns`.
+pub fn Fighter.status(f: Fighter, now_ns: u64, has_check: bool) -> Status {
+    if f.verdict is .Passed { return .Passed }
+    if f.verdict is .Running { .. } { return .Checking }
+    if !f.is_quiet(now_ns) { return .Working }
+    if !has_check && f.finish_ns.is_some() { return .Done }
+    if f.exit_code is .Some(code) { return .Exited { code } }
+    .NeedsYou { quiet_ns: now_ns.saturating_sub(f.last_output_ns) }
+}
+
+/// The next background job for `f`, if it's time for one.
+///
+/// Each quiet spell is checked once. The check job measures first, and skips the command when the
+/// agent hasn't changed anything.
+pub fn Fighter.next_job(f: Fighter, now_ns: u64) -> Option<Job> {
+    if f.is_job_running || f.verdict is .Passed { return .None }
+    if f.is_quiet(now_ns) {
+        return if f.checked_output_ns == .Some(f.last_output_ns) { .None } else { .Some(.Check) }
+    }
+    let is_stale = f.last_output_ns > f.measured_at_ns
+    if is_stale && now_ns.saturating_sub(f.measured_at_ns) >= MEASURE_EVERY_NS { .Some(.Measure) } else { .None }
+}
+
+/// Marks `job` as started.
+pub fn Fighter.start_job(mut f: Fighter, job: Job, now_ns: u64) {
+    f.is_job_running = true
+    f.measured_at_ns = now_ns
+    if job is .Check {
+        f.checked_output_ns = .Some(f.last_output_ns)
+        f.is_check_running = true
+    }
+}
+
+/// Records that the check command itself has started.
+pub fn Fighter.check_started(mut f: Fighter, now_ns: u64) { f.verdict = .Running { since_ns: now_ns } }
+
+/// Records a job that broke before it could answer, so another can start later.
+pub fn Fighter.job_broke(mut f: Fighter) {
+    f.is_job_running = false
+    f.is_check_running = false
+    if f.verdict is .Running { .. } { f.verdict = .None }
+}
+
+/// Records a finished measurement.
+pub fn Fighter.measured(mut f: Fighter, move stat: DiffStat) {
+    f.is_job_running = false
+    if !(f.verdict is .Passed) { f.stat = stat }
+}
+
+/// How a check job ended.
+@derive(Eq, Show)
+pub enum CheckEnd {
+    /// The agent has changed nothing since the start, so there was nothing to check.
+    NoChanges,
+    /// The files are the ones already judged, so the earlier verdict stands.
+    Unchanged,
+    /// The race has no check command.
+    NoCheck,
+    Passed,
+    Failed { code: u32 },
+    TimedOut,
+}
+
+/// Records a finished check of the files in `stat`; `left` is the tree the check left behind.
+///
+/// A result is dropped when the agent went back to work while the check ran, because the files it
+/// judged were still changing; the next quiet spell checks again.
+pub fn Fighter.checked(mut f: Fighter, move stat: DiffStat, end: CheckEnd, left: str) {
+    f.is_job_running = false
+    f.is_check_running = false
+    f.known_tree = left.clone()
+    let is_current = f.checked_output_ns == .Some(f.last_output_ns)
+    // A dropped result says nothing about these files, so they may be checked again.
+    if !is_current { f.known_tree = "" }
+    let tree = stat.tree.clone()
+    f.stat = stat
+    match end {
+        .NoChanges => {
+            f.verdict = .None
+            f.finish_ns = .None
+        },
+        .Unchanged => (),
+        .NoCheck => { f.finish_ns = .Some(f.checked_output_ns ?? f.last_output_ns) },
+        .Failed { code } => { f.verdict = if is_current { .Failed { code } } else { .None } },
+        .TimedOut => { f.verdict = if is_current { .TimedOut } else { .None } },
+        .Passed => {
+            if is_current {
+                f.verdict = .Passed
+                f.passed_tree = tree
+                f.finish_ns = f.checked_output_ns
+            } else {
+                f.verdict = .None
+            }
+        },
+    }
+}
+
+/// Slots that have finished, fastest first; equal times keep `--agents` order.
+pub fn Race.ranking(r: Race) -> Vec<u64> {
+    let done: Vec<(u64, u64)> = []
+    for slot: u64 in 0..r.fighters.len() {
+        let f = r.fighters[slot]
+        if f.finish_ns is .Some(at) && (r.check.is_none() || f.verdict is .Passed) { done.push((at, slot)) }
+    }
+    done.sort()
+    let slots: Vec<u64> = []
+    for entry in done { slots.push(entry.1) }
+    slots
+}
+
+/// The winner, once nobody still being checked could have finished sooner.
+///
+/// Only a passed check makes a winner. Without a check, Bloodsport ranks who stopped first and
+/// leaves the judging to you.
+pub fn Race.winner(r: Race) -> Option<u64> {
+    if r.check.is_none() { return .None }
+    let order = r.ranking()
+    if order.len() == 0 { return .None }
+    let best = r.fighters[order[0]].finish_ns ?? 0
+    for f in r.fighters {
+        if f.is_check_running && (f.checked_output_ns ?? 0) < best { return .None }
+    }
+    .Some(order[0])
+}

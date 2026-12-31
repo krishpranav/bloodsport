@@ -1,0 +1,23 @@
+namespace bloodsport
+
+test "a race reads its task and options in any order" {
+    let parsed = parse_cli(["--check", "npm test", "fix the bug", "-a", "claude,codex", "-y"])?
+    let Cli.Race { agents, check, setup, yes, task } = parsed
+    assert task == .Some("fix the bug")
+    assert agents == .Some("claude,codex")
+    assert check == .Some("npm test")
+    assert setup.is_none()
+    assert yes
+}
+
+test "help and version stop early with exit code zero" {
+    for flag in ["--help", "--version"] {
+        let code = try { let _ = parse_cli([flag.clone()])?; 9u8 } catch { cli.Usage { code, .. } => code }
+        assert code == 0
+    }
+}
+
+test "unquoted tasks are refused instead of losing words" {
+    let code = try { let _ = parse_cli(["fix", "the", "bug"])?; 0u8 } catch { cli.Usage { code, .. } => code }
+    assert code == 2
+}

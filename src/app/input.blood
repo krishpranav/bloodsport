@@ -1,0 +1,160 @@
+/// Turns keys and mouse events into either a Bloodsport command or input for an agent.
+///
+/// There are two modes. While watching, keys are commands. While typing, every key goes to the
+/// focused agent except the one that stops typing.
+namespace bloodsport
+
+/// What a key means while watching the race.
+@derive(Copy, Eq, Show)
+pub enum Command {
+    None,
+    StartTyping,
+    FocusNext,
+    FocusPrev,
+    Focus { slot: u64 },
+    ToggleZoom,
+    /// Rows to scroll: positive goes back in history.
+    Scroll { rows: i64 },
+    ScrollPage { is_up: bool },
+    ScrollToEnd,
+    Quit,
+    Yes,
+    No,
+}
+
+/// One key press, reduced to what commands need.
+@derive(Copy, Eq, Show)
+pub struct KeyPress {
+    pub code: u32,
+    pub mods: u8,
+    pub kind: u8,
+    /// The key without shift, `0` when the terminal didn't say.
+    pub key: u32,
+    pub us_key: Option<u32>,
+}
+
+priv const LOCK_MODS: u8 = terminal.MOD_CAPS_LOCK | terminal.MOD_NUM_LOCK
+
+/// Whether `k` is Ctrl plus the ASCII `letter`, on any keyboard layout.
+priv fn is_ctrl(k: KeyPress, letter: u8) -> bool {
+    let want = letter.to_u32()
+    (k.mods & ~LOCK_MODS) == terminal.MOD_CTRL && (k.code == want || k.key == want || k.us_key == .Some(want))
+}
+
+/// Whether `k` ends typing: Ctrl-], a key no coding agent uses.
+pub fn KeyPress.stops_typing(k: KeyPress) -> bool {
+    k.kind != terminal.KEY_RELEASE && (is_ctrl(k, ']') || k.code == 0x1D)
+}
+
+/// Whether `k` is Ctrl-C.
+priv fn is_interrupt(k: KeyPress) -> bool { is_ctrl(k, 'c') || k.code == 3 }
+
+/// The command for `k` while a dialog is open.
+pub fn dialog_command(k: KeyPress) -> Command {
+    if k.kind == terminal.KEY_RELEASE { return .None }
+    if is_interrupt(k) { return .Yes }
+    match k.code {
+        'y' | 'Y' | ui.tokens.KEY_ENTER => .Yes,
+        'n' | 'N' | 'q' | ui.tokens.KEY_ESCAPE => .No,
+        _ => .None,
+    }
+}
+
+/// The command for `k` while watching.
+pub fn watch_command(k: KeyPress) -> Command {
+    if k.kind == terminal.KEY_RELEASE { return .None }
+    if is_interrupt(k) { return .Quit }
+    let mods = k.mods & ~LOCK_MODS
+    if k.code == ui.tokens.KEY_TAB && mods == terminal.MOD_SHIFT { return .FocusPrev }
+    if (mods & ~terminal.MOD_SHIFT) != 0 { return .None }
+    match k.code {
+        ui.tokens.KEY_ENTER | 'i' => .StartTyping,
+        ui.tokens.KEY_TAB | ui.tokens.KEY_RIGHT | 'l' => .FocusNext,
+        ui.tokens.KEY_LEFT | 'h' => .FocusPrev,
+        '1' | '2' | '3' | '4' => .Focus { slot: (k.code - '1').to_u64() },
+        'z' => .ToggleZoom,
+        ui.tokens.KEY_UP | 'k' => .Scroll { rows: 1 },
+        ui.tokens.KEY_DOWN | 'j' => .Scroll { rows: -1 },
+        ui.tokens.KEY_PAGE_UP => .ScrollPage { is_up: true },
+        ui.tokens.KEY_PAGE_DOWN => .ScrollPage { is_up: false },
+        ui.tokens.KEY_END | 'G' => .ScrollToEnd,
+        'q' => .Quit,
+        _ => .None,
+    }
+}
+
+priv fn mods_of(mods: u8) -> vt.KeyMods {
+    vt.KeyMods {
+        shift: (mods & terminal.MOD_SHIFT) != 0,
+        alt: (mods & terminal.MOD_ALT) != 0,
+        ctrl: (mods & terminal.MOD_CTRL) != 0,
+        super_key: (mods & terminal.MOD_SUPER) != 0,
+        caps_lock: (mods & terminal.MOD_CAPS_LOCK) != 0,
+        num_lock: (mods & terminal.MOD_NUM_LOCK) != 0,
+    }
+}
+
+priv fn named_key(code: u32) -> Option<vt.Key> {
+    match code {
+        ui.tokens.KEY_ENTER => .Some(.Enter),
+        ui.tokens.KEY_TAB => .Some(.Tab),
+        ui.tokens.KEY_BACKSPACE => .Some(.Backspace),
+        ui.tokens.KEY_ESCAPE => .Some(.Escape),
+        ui.tokens.KEY_INSERT => .Some(.Insert),
+        ui.tokens.KEY_DELETE => .Some(.Delete),
+        ui.tokens.KEY_LEFT => .Some(.Left),
+        ui.tokens.KEY_RIGHT => .Some(.Right),
+        ui.tokens.KEY_UP => .Some(.Up),
+        ui.tokens.KEY_DOWN => .Some(.Down),
+        ui.tokens.KEY_HOME => .Some(.Home),
+        ui.tokens.KEY_END => .Some(.End),
+        ui.tokens.KEY_PAGE_UP => .Some(.PageUp),
+        ui.tokens.KEY_PAGE_DOWN => .Some(.PageDown),
+        _ => if code >= ui.tokens.KEY_F1 && code < ui.tokens.KEY_F1 + 24 {
+            .Some(.F((code - ui.tokens.KEY_F1 + 1).to_u8()))
+        } else {
+            .None
+        },
+    }
+}
+
+/// `k` as the emulator's key event, or `.None` for keys agents have no use for.
+pub fn agent_key(k: KeyPress) -> Option<vt.KeyEvent> {
+    let mods = mods_of(k.mods)
+    let action: vt.KeyAction = if k.kind == terminal.KEY_RELEASE {
+        .Release
+    } else if k.kind == terminal.KEY_REPEAT {
+        .Repeat
+    } else {
+        .Press
+    }
+    if named_key(k.code) is .Some(key) { return .Some(vt.KeyEvent { key, mods, action }) }
+    let .Some(typed) = std.text.Char.check(k.code) else { return .None }
+    // Codes in the private use area name keys such as volume that agents don't handle.
+    if k.code < 0x20 || (k.code >= 0xE000 && k.code <= 0xF8FF) { return .None }
+    let is_text = !mods.ctrl && !mods.alt && !mods.super_key && !(action is .Release)
+    let text = ""
+    if is_text { text.push_char(typed) }
+    let base = if k.key != 0 { k.key } else { k.code }
+    let shifted: Option<u32> = if mods.shift && base != k.code { .Some(k.code) } else { .None }
+    .Some(vt.KeyEvent { key: .Char(base), mods, action, text, shifted_key: shifted, base_layout_key: k.us_key })
+}
+
+/// The bytes `term`'s program expects for `ev`. Alt is always sent as Alt: the terminal Bloodsport
+/// runs in has already decided whether Option types a character.
+pub fn encode_key(term: vt.Terminal, ev: vt.KeyEvent) -> std.bytes.Bytes { term.encode_key(ev, .Both) }
+
+/// A mouse event inside an agent's terminal, with `col` and `row` counted from its corner.
+pub fn agent_mouse(kind: u8, button: u8, mods: u8, col: u64, row: u64) -> Option<vt.MouseEvent> {
+    let held: vt.MouseButton = match button { 0 => .Left, 1 => .Middle, _ => .Right }
+    let (which, action): (vt.MouseButton, vt.MouseAction) = match kind {
+        terminal.MOUSE_PRESS => (held, .Press),
+        terminal.MOUSE_RELEASE => (held, .Release),
+        terminal.MOUSE_DRAG => (held, .Move),
+        terminal.MOUSE_MOVE => (.None, .Move),
+        terminal.MOUSE_SCROLL_UP => (.WheelUp, .Press),
+        terminal.MOUSE_SCROLL_DOWN => (.WheelDown, .Press),
+        _ => return .None,
+    }
+    .Some(vt.MouseEvent { button: which, action, mods: mods_of(mods), col, row })
+}

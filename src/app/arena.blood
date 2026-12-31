@@ -1,0 +1,254 @@
+/// The running race: every piece of state the main loop owns, and how events change it.
+///
+/// Nothing here touches a real terminal or process. Bytes for agents go into outboxes and jobs into
+/// a list, and the loop carries them out, so whole races can be played in tests.
+namespace bloodsport
+
+/// Output this soon after a resize is the agent redrawing its screen, not working.
+priv const REDRAW_NS: u64 = 700_000_000
+/// Rows one notch of the mouse wheel scrolls.
+priv const WHEEL_ROWS: i64 = 3
+/// How long a footer message stays.
+priv const NOTE_NS: u64 = 5_000_000_000
+
+/// The question behind an open dialog.
+@derive(Copy, Eq, Show)
+pub enum Question { None, StopRace }
+
+/// Main-loop state for one agent's terminal connection.
+pub struct Link {
+    /// Bytes waiting to be written to the agent.
+    pub outbox: std.bytes.Bytes,
+    pub redraw_until_ns: u64 = 0,
+    /// The size the agent should be told about.
+    pub new_size: Option<(u64, u64)> = .None,
+}
+
+pub struct Arena {
+    pub race: Race,
+    pub panes: Vec<Pane>,
+    pub links: Vec<Link>,
+    pub view: View,
+    pub cols: u64,
+    pub rows: u64,
+    pub question: Question = .None,
+    pub is_over: bool = false,
+}
+
+/// An arena for `race` on a `cols` by `rows` screen, with one empty terminal per agent.
+pub fn Arena.new(move race: Race, cols: u64, rows: u64) -> Arena {
+    let count = race.fighters.len()
+    let arena = Arena { race, panes: [], links: [], view: View {}, cols, rows }
+    for slot in 0..count {
+        let (w, h) = arena.pane_size(slot)
+        arena.panes.push(Pane.new(w, h))
+        arena.links.push(Link { outbox: std.bytes.Bytes.new() })
+    }
+    arena
+}
+
+/// The terminal size for the agent at `slot`. A hidden pane keeps the size it had.
+pub fn Arena.pane_size(a: Arena, slot: u64) -> (u64, u64) {
+    if !is_too_small(a.cols, a.rows) {
+        if a.view.layout(a.cols, a.rows, a.race.fighters.len()).pane_of(slot) is .Some(p) {
+            return (p.body.w.to_u64(), p.body.h.to_u64())
+        }
+    }
+    if slot < a.panes.len() { (a.panes[slot].term.cols(), a.panes[slot].term.rows()) } else { (80, 24) }
+}
+
+/// Gives every visible agent the size of its pane.
+priv fn fit_panes(mut a: Arena, now_ns: u64) {
+    for slot: u64 in 0..a.panes.len() {
+        let (w, h) = a.pane_size(slot)
+        if w == a.panes[slot].term.cols() && h == a.panes[slot].term.rows() { continue }
+        a.panes[slot].term.resize(h, w)
+        a.links[slot].new_size = .Some((w, h))
+        a.links[slot].redraw_until_ns = now_ns + REDRAW_NS
+    }
+}
+
+pub fn Arena.resize(mut a: Arena, cols: u64, rows: u64, now_ns: u64) {
+    if cols == a.cols && rows == a.rows { return }
+    a.cols = cols
+    a.rows = rows
+    fit_panes(mut a, now_ns)
+}
+
+/// Shows `text` in the footer for a few seconds.
+pub fn Arena.say(mut a: Arena, text: str, now_ns: u64) { a.view.note = .Some((text.clone(), now_ns + NOTE_NS)) }
+
+/// Tells the focused agent whether it has the keyboard, when it asked to know.
+priv fn send_focus(mut a: Arena, is_focused: bool) {
+    let slot = a.view.focus
+    if a.panes[slot].term.modes().focus_events {
+        a.links[slot].outbox.push_bytes(a.panes[slot].term.encode_focus(is_focused))
+    }
+}
+
+priv fn set_typing(mut a: Arena, is_typing: bool) {
+    if a.view.is_typing == is_typing { return }
+    a.view.is_typing = is_typing
+    if is_typing { a.panes[a.view.focus].term.scroll(.Bottom) }
+    send_focus(mut a, is_typing)
+}
+
+priv fn set_focus(mut a: Arena, slot: u64, now_ns: u64) {
+    if slot >= a.panes.len() || slot == a.view.focus { return }
+    let was_typing = a.view.is_typing
+    set_typing(mut a, false)
+    a.view.focus = slot
+    if a.view.is_zoomed { fit_panes(mut a, now_ns) }
+    if was_typing { set_typing(mut a, true) }
+}
+
+/// Feeds agent output to its terminal and answers any questions the agent asked it.
+priv fn on_output(mut a: Arena, slot: u64, bytes: [u8], now_ns: u64) {
+    a.panes[slot].term.feed(bytes)
+    let replies: Vec<vt.Event> = []
+    a.panes[slot].term.drain_events(mut replies)
+    for ev in replies {
+        if ev is .Reply(answer) { a.links[slot].outbox.push_bytes(answer) }
+    }
+    let is_redraw = now_ns < a.links[slot].redraw_until_ns && a.race.fighters[slot].is_quiet(now_ns)
+    if !is_redraw { a.race.fighters[slot].saw_output(bytes.len(), now_ns) }
+}
+
+/// Applies one event from a worker.
+pub fn Arena.on_event(mut a: Arena, move ev: Event, now_ns: u64) {
+    match move ev {
+        .Output { slot, bytes } => on_output(mut a, slot, bytes, now_ns),
+        .Closed { .. } => (),
+        .Measured { slot, stat } => a.race.fighters[slot].measured(move stat),
+        .CheckStarted { slot } => a.race.fighters[slot].check_started(now_ns),
+        .Checked { slot, stat, end, left } => a.race.fighters[slot].checked(move stat, end, left),
+        .JobBroke { slot, why } => {
+            a.race.fighters[slot].job_broke()
+            let label = a.race.fighters[slot].agent.label.clone()
+            a.say("$label: $why", now_ns)
+        },
+    }
+}
+
+/// Starts whatever background work is due and returns it.
+pub fn Arena.due_jobs(mut a: Arena, now_ns: u64) -> Vec<(u64, JobOrder)> {
+    let due: Vec<(u64, JobOrder)> = []
+    for slot: u64 in 0..a.race.fighters.len() {
+        if a.race.fighters[slot].next_job(now_ns) is .Some(job) {
+            a.race.fighters[slot].start_job(job, now_ns)
+            due.push((slot, JobOrder { job, known_tree: a.race.fighters[slot].known_tree.clone() }))
+        }
+    }
+    due
+}
+
+priv fn ask_stop(mut a: Arena) {
+    a.question = .StopRace
+    a.view.dialog = .Some(Dialog {
+        title: "Stop the race?",
+        body: "Every agent still running will be stopped. Their files stay in their worktrees.",
+        yes: "stop the race",
+        no: "keep racing",
+    })
+}
+
+priv fn answer(mut a: Arena, is_yes: bool) {
+    let question = std.mem.replace(mut a.question, .None)
+    a.view.dialog = .None
+    match question {
+        .StopRace => { if is_yes { a.is_over = true } },
+        .None => (),
+    }
+}
+
+/// Carries out a watching-mode command.
+pub fn Arena.run_command(mut a: Arena, cmd: Command, now_ns: u64) {
+    let count = a.panes.len()
+    let focus = a.view.focus
+    match cmd {
+        .None => (),
+        .StartTyping => {
+            if a.race.fighters[focus].exit_code.is_some() {
+                let label = a.race.fighters[focus].agent.label.clone()
+                a.say("$label has exited, so there is nothing to type into", now_ns)
+            } else {
+                set_typing(mut a, true)
+            }
+        },
+        .FocusNext => set_focus(mut a, (focus + 1) % count, now_ns),
+        .FocusPrev => set_focus(mut a, (focus + count - 1) % count, now_ns),
+        .Focus { slot } => set_focus(mut a, slot, now_ns),
+        .ToggleZoom => {
+            a.view.is_zoomed = !a.view.is_zoomed
+            fit_panes(mut a, now_ns)
+        },
+        .Scroll { rows } => a.panes[focus].term.scroll(.Delta(rows)),
+        .ScrollPage { is_up } => a.panes[focus].term.scroll(if is_up { .PageUp } else { .PageDown }),
+        .ScrollToEnd => a.panes[focus].term.scroll(.Bottom),
+        .Quit => ask_stop(mut a),
+        .Yes => answer(mut a, true),
+        .No => answer(mut a, false),
+    }
+}
+
+/// Handles one key press.
+pub fn Arena.on_key(mut a: Arena, k: KeyPress, now_ns: u64) {
+    if a.view.dialog.is_some() {
+        a.run_command(dialog_command(k), now_ns)
+    } else if !a.view.is_typing {
+        a.run_command(watch_command(k), now_ns)
+    } else if k.stops_typing() {
+        set_typing(mut a, false)
+    } else if agent_key(k) is .Some(ev) {
+        let slot = a.view.focus
+        let bytes = encode_key(a.panes[slot].term, ev)
+        if bytes.is_empty() { return }
+        a.panes[slot].term.scroll(.Bottom)
+        a.links[slot].outbox.push_bytes(bytes)
+    }
+}
+
+/// Handles pasted text, which goes to the agent being typed into.
+pub fn Arena.on_paste(mut a: Arena, text: str) {
+    if !a.view.is_typing || a.view.dialog.is_some() { return }
+    let slot = a.view.focus
+    a.links[slot].outbox.push_bytes(a.panes[slot].term.encode_paste(text))
+}
+
+/// Handles one mouse event at a screen cell.
+pub fn Arena.on_mouse(mut a: Arena, kind: u8, button: u8, mods: u8, col: u64, row: u64, now_ns: u64) {
+    if a.view.dialog.is_some() || is_too_small(a.cols, a.rows) { return }
+    let hit = a.view.layout(a.cols, a.rows, a.panes.len()).pane_at(col, row)
+    let is_click = kind == terminal.MOUSE_PRESS
+    let .Some(p) = hit else {
+        if is_click { set_typing(mut a, false) }
+        return
+    }
+    let is_body = p.body.contains(col, row)
+    if is_click && !(p.slot == a.view.focus && a.view.is_typing) {
+        // The first click picks a pane; it isn't passed on, so it can't press a button by accident.
+        let was_focused = p.slot == a.view.focus
+        set_focus(mut a, p.slot, now_ns)
+        if was_focused && is_body { a.run_command(.StartTyping, now_ns) }
+        return
+    }
+    if !is_body { return }
+    let term_modes = a.panes[p.slot].term.modes()
+    let is_live = a.view.is_typing && p.slot == a.view.focus
+    if is_live && (!(term_modes.mouse_tracking is .None) || a.panes[p.slot].term.is_alt_screen()) {
+        let x = col - p.body.x.to_u64()
+        let y = row - p.body.y.to_u64()
+        if agent_mouse(kind, button, mods, x, y) is .Some(ev) {
+            a.links[p.slot].outbox.push_bytes(a.panes[p.slot].term.encode_mouse(ev))
+        }
+    } else if kind == terminal.MOUSE_SCROLL_UP {
+        a.panes[p.slot].term.scroll(.Delta(WHEEL_ROWS))
+    } else if kind == terminal.MOUSE_SCROLL_DOWN {
+        a.panes[p.slot].term.scroll(.Delta(-WHEEL_ROWS))
+    }
+}
+
+/// Draws the arena onto `g`.
+pub fn Arena.draw(mut a: Arena, mut g: terminal.Grid, now_ns: u64) {
+    draw_race(mut g, a.race, mut a.panes, a.view, now_ns)
+}

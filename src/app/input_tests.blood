@@ -1,0 +1,83 @@
+namespace bloodsport
+
+/// Decodes `bytes` as the outer terminal's input and returns the first key.
+priv fn press(bytes: str) -> Option<KeyPress> {
+    let d = terminal.decoder()
+    if terminal.next_event(bytes, mut d, true) is terminal.Event.Key { code, mods, kind, key, us_key } {
+        .Some(KeyPress { code, mods, kind, key, us_key })
+    } else {
+        .None
+    }
+}
+
+/// What an agent in a plain terminal receives for `bytes` typed by the user.
+priv fn relayed(bytes: str) -> str {
+    let term = vt.Terminal.new(24, 80)
+    let .Some(k) = press(bytes) else { return "not a key" }
+    let .Some(ev) = agent_key(k) else { return "not sent" }
+    let out = encode_key(term, ev)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn watch(bytes: str) -> Command {
+    match press(bytes) { .Some(k) => watch_command(k), .None => .None }
+}
+
+test "agents receive exactly the bytes that were typed" {
+    for bytes in [
+        "a", "Z", "7", " ", "~", "é", "日", "\r", "\t", "\x7f", "\x1b", "\x01", "\x03", "\x0f", "\x1a",
+        "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1b[5~", "\x1b[6~", "\x1b[2~",
+        "\x1b[Z", "\x1b[1;5C", "\x1b[1;3D", "\x1b[1;2A", "\x1bb", "\x1bf", "\x1bOP", "\x1b[15~", "\x1b[24~",
+    ] {
+        assert relayed(bytes) == bytes
+    }
+}
+
+test "keys from terminals with the newer keyboard protocol still reach plain agents" {
+    assert relayed("\x1b[97u") == "a"
+    assert relayed("\x1b[97:65;2;65u") == "A"
+    assert relayed("\x1b[99;5u") == "\x03"
+    assert relayed("\x1b[13u") == "\r"
+}
+
+test "releasing a key sends nothing to a plain agent" {
+    assert relayed("\x1b[97;1:3u") == ""
+}
+
+test "ctrl-] stops typing in old and new terminals, and nothing else does" {
+    for bytes in ["\x1d", "\x1b[93;5u"] {
+        let assert .Some(k) = press(bytes)
+        assert k.stops_typing()
+    }
+    for bytes in ["]", "\x1b", "\x03", "\r", "\x1b[93;5:3u"] {
+        let assert .Some(k) = press(bytes)
+        assert !k.stops_typing()
+    }
+}
+
+test "watching keys map to commands" {
+    assert watch("\r") == .StartTyping
+    assert watch("\t") == .FocusNext
+    assert watch("\x1b[Z") == .FocusPrev
+    assert watch("2") == .Focus { slot: 1 }
+    assert watch("z") == .ToggleZoom
+    assert watch("\x1b[A") == .Scroll { rows: 1 }
+    assert watch("\x1b[6~") == .ScrollPage { is_up: false }
+    assert watch("q") == .Quit
+    assert watch("\x03") == .Quit
+    assert watch("x") == .None
+    assert watch("\x1bq") == .None
+}
+
+test "a dialog only listens for yes and no" {
+    for bytes in ["y", "Y", "\r", "\x03"] {
+        let assert .Some(k) = press(bytes)
+        assert dialog_command(k) == .Yes
+    }
+    for bytes in ["n", "q", "\x1b"] {
+        let assert .Some(k) = press(bytes)
+        assert dialog_command(k) == .No
+    }
+    let assert .Some(other) = press("x")
+    assert dialog_command(other) == .None
+}

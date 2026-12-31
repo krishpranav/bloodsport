@@ -1,0 +1,99 @@
+/// Screen layout as a pure function of size, so every cell's owner is decided in one place and can
+/// be tested at every size. Rectangles tile the screen: no gap, no overlap.
+namespace bloodsport
+
+/// Smallest screen the race view fits; below it only a "make me bigger" note is drawn.
+pub const MIN_COLS: u64 = 40
+pub const MIN_ROWS: u64 = 12
+
+/// Narrowest pane worth putting beside another one.
+priv const PANE_MIN_COLS: u64 = 58
+/// The scoreboard needs this many rows before it earns its space.
+priv const BOARD_MIN_ROWS: u64 = 20
+/// Empty columns between panes that sit side by side.
+priv const GUTTER: u64 = 1
+
+/// One agent's part of the screen: a one-row title bar over its terminal.
+@derive(Copy, Eq, Show)
+pub struct PaneBox {
+    pub slot: u64,
+    pub title: ui.tokens.Area,
+    pub body: ui.tokens.Area,
+}
+
+/// Where everything goes on a `cols` by `rows` screen.
+@derive(Eq, Show)
+pub struct Layout {
+    pub cols: u64,
+    pub rows: u64,
+    pub header: ui.tokens.Area,
+    pub panes: Vec<PaneBox>,
+    pub board: ui.tokens.Area,
+    pub footer: ui.tokens.Area,
+}
+
+/// Whether the screen is too small for the race view.
+pub fn is_too_small(cols: u64, rows: u64) -> bool { cols < MIN_COLS || rows < MIN_ROWS }
+
+/// The start of part `i` when `total` cells are split into `parts`, sizes differing by at most one.
+priv fn split_at(total: u64, parts: u64, i: u64) -> u64 { total * i / parts }
+
+/// How many panes share one row.
+priv fn panes_per_row(cols: u64, count: u64) -> u64 {
+    let fit = std.num.max((cols + GUTTER) / (PANE_MIN_COLS + GUTTER), 1)
+    let across = std.num.min(fit, count)
+    // Four agents read better as two by two than as three over one.
+    if count == 4 && across == 3 { 2 } else { across }
+}
+
+/// Lays out `count` agents. `zoom` gives one agent all the pane space.
+pub fn Layout.compute(cols: u64, rows: u64, count: u64, zoom: Option<u64>) -> Layout {
+    let board_rows = if rows >= BOARD_MIN_ROWS { count + 1 } else { 0 }
+    let pane_rows = rows - 2 - board_rows
+    let layout = Layout {
+        cols,
+        rows,
+        header: terminal.rect(0, 0, cols, 1),
+        panes: [],
+        board: terminal.rect(0, 1 + pane_rows, cols, board_rows),
+        footer: terminal.rect(0, rows - 1, cols, 1),
+    }
+    if zoom is .Some(slot) {
+        layout.panes.push(pane_box(slot, terminal.rect(0, 1, cols, pane_rows)))
+        return layout
+    }
+    let across = panes_per_row(cols, count)
+    let down = (count + across - 1) / across
+    for slot: u64 in 0..count {
+        let line = slot / across
+        let in_line = if line + 1 == down { count - line * across } else { across }
+        let top = split_at(pane_rows, down, line)
+        let bottom = split_at(pane_rows, down, line + 1)
+        // Splitting `cols + GUTTER` gives each pane its own gutter; the last one falls off screen.
+        let left = split_at(cols + GUTTER, in_line, slot % across)
+        let right = split_at(cols + GUTTER, in_line, slot % across + 1) - GUTTER
+        layout.panes.push(pane_box(slot, terminal.rect(left, 1 + top, right - left, bottom - top)))
+    }
+    layout
+}
+
+priv fn pane_box(slot: u64, area: ui.tokens.Area) -> PaneBox {
+    let (title, body) = area.split_top(1, 0)
+    PaneBox { slot, title, body }
+}
+
+/// The pane under a cell, if any.
+pub fn Layout.pane_at(l: Layout, col: u64, row: u64) -> Option<PaneBox> {
+    for p in l.panes {
+        if p.title.contains(col, row) || p.body.contains(col, row) { return .Some(p) }
+    }
+    .None
+}
+
+/// The box of the agent at `slot`, unless zoom hides it.
+pub fn Layout.pane_of(l: Layout, slot: u64) -> Option<PaneBox> {
+    for p in l.panes {
+        if p.slot == slot { return .Some(p) }
+    }
+    .None
+}

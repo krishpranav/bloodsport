@@ -1,0 +1,292 @@
+/// Draws the whole race screen from its state. Nothing here changes the race, so any state can be
+/// drawn at any size in a test.
+namespace bloodsport
+
+/// A yes-or-no question in the middle of the screen.
+@derive(Eq, Show)
+pub struct Dialog {
+    pub title: str,
+    pub body: str,
+    pub yes: str,
+    pub no: str,
+}
+
+/// What the person watching has selected.
+pub struct View {
+    pub focus: u64 = 0,
+    pub is_typing: bool = false,
+    pub is_zoomed: bool = false,
+    /// A short message in the footer, and when it goes away.
+    pub note: Option<(str, u64)> = .None,
+    pub dialog: Option<Dialog> = .None,
+}
+
+/// A status as words with a mark, and its colour.
+priv struct Badge { text: str, color: u32 }
+
+priv fn badge_of(status: Status, now_ns: u64) -> Badge {
+    match status {
+        .Working => Badge { text: "${spinner(now_ns)} working", color: INK_MUTED },
+        .Checking => Badge { text: "${spinner(now_ns)} checking", color: INK },
+        .NeedsYou { quiet_ns } => {
+            if quiet_ns >= STUCK_NS {
+                Badge { text: "● stuck ${minutes_text(quiet_ns)}", color: FAIL }
+            } else {
+                Badge { text: "● needs you", color: WARN }
+            }
+        },
+        .Done => Badge { text: "■ done", color: INK },
+        .Passed => Badge { text: "✓ passed", color: PASS },
+        .Exited { code } => Badge { text: "✗ exited ($code)", color: FAIL },
+    }
+}
+
+/// `m:ss` for durations where tenths would only distract.
+pub fn minutes_text(ns: u64) -> str {
+    let secs = ns / NS_PER_SEC
+    let tail = secs % 60
+    if tail < 10 { "${secs / 60}:0$tail" } else { "${secs / 60}:$tail" }
+}
+
+/// `+42 −7`, or `""` before anything changed.
+priv fn draw_changes(mut g: terminal.Grid, x: u64, y: u64, stat: DiffStat, plus: u32, minus: u32, bg: u32) -> u64 {
+    if stat.files == 0 { return x }
+    let at = terminal.put_str(mut g, x, y, "+${count_text(stat.added)}", ink(plus, bg))
+    terminal.put_str(mut g, at + 1, y, "−${count_text(stat.removed)}", ink(minus, bg))
+}
+
+priv fn draw_header(mut g: terminal.Grid, area: ui.tokens.Area, race: Race, now_ns: u64) {
+    let y = area.y.to_u64()
+    let right = area.right()
+    let winner = race.winner()
+    let bg = match winner { .Some(slot) => Corner.of_slot(slot).hex(), .None => RAISED }
+    terminal.clear_rect(mut g, area, ink(INK, bg))
+    if winner is .Some(slot) {
+        let f = race.fighters[slot]
+        let clock_x = put_right(mut g, 1, right - 1, y, clock_text(f.finish_ns ?? 0), ink_bold(GROUND, bg))
+        let line = "${std.text.ascii_upper_str(f.agent.label)} WINS"
+        let at = put_text(mut g, 1, y, clock_x - 2, line, ink_bold(GROUND, bg))
+        if at + 3 < clock_x { let _ = put_text(mut g, at + 2, y, clock_x - at - 3, race.task, ink(GROUND, bg)) }
+        return
+    }
+    let clock_x = put_right(mut g, 1, right - 1, y, clock_text(now_ns), ink_bold(INK, bg))
+    let at = put_text(mut g, 1, y, clock_x - 2, "BLOODSPORT", ink_bold(Corner.Red.hex(), bg))
+    let task_end = clock_x
+    if race.check is .Some(check) && area.w >= 100 {
+        let label = "check  ${ui.tokens.fit_with(check, 32, .Right, g.width_method)}"
+        task_end = put_right(mut g, at + 20, clock_x - 3, y, label, ink(INK_MUTED, bg))
+    }
+    if at + 4 < task_end { let _ = put_text(mut g, at + 2, y, task_end - at - 4, race.task, ink(INK, bg)) }
+}
+
+priv fn draw_title(mut g: terminal.Grid, area: ui.tokens.Area, race: Race, slot: u64, view: View, scrolled: u64, now_ns: u64) {
+    let f = race.fighters[slot]
+    let corner = Corner.of_slot(slot).hex()
+    let is_focused = view.focus == slot
+    let is_live = is_focused && view.is_typing
+    let bg = if is_live { corner } else { blend(GROUND, corner, if is_focused { 36 } else { 13 }) }
+    let name_ink = if is_live { GROUND } else if is_focused { INK } else { corner }
+    let y = area.y.to_u64()
+    let left = area.x.to_u64()
+    let right = area.right()
+    terminal.push_clip(mut g, area)
+    terminal.clear_rect(mut g, area, ink(INK, bg))
+    let _ = terminal.put_str(mut g, left, y, "▌", ink(corner, bg))
+    let badge = badge_of(f.status(now_ns, race.check.is_some()), now_ns)
+    let badge_ink = if is_live { GROUND } else { badge.color }
+    let edge = put_right(mut g, left + 8, right - 1, y, badge.text, ink_bold(badge_ink, bg))
+    let name_end = put_text(mut g, left + 2, y, edge.saturating_sub(left + 4), "${slot + 1} ${f.agent.label}", ink_bold(name_ink, bg))
+    let extra = if scrolled > 0 { "↑ ${count_text(scrolled)} lines" } else { "" }
+    if !extra.is_empty() {
+        let _ = put_right(mut g, name_end + 2, edge.saturating_sub(2), y, extra, ink(name_ink, bg))
+    }
+    terminal.pop_clip(mut g)
+}
+
+/// Column starts on the scoreboard; a column that doesn't fit has width 0.
+@derive(Copy, Eq, Show)
+pub struct BoardColumns {
+    pub agent: u64,
+    pub agent_width: u64,
+    pub status: u64,
+    pub time: u64,
+    pub has_time: bool,
+    pub changes: u64,
+    pub has_changes: bool,
+    pub note: u64,
+    pub note_width: u64,
+    pub pulse: u64,
+    pub has_pulse: bool,
+}
+
+priv const STATUS_WIDTH: u64 = 16
+priv const TIME_WIDTH: u64 = 10
+priv const CHANGES_WIDTH: u64 = 24
+
+/// Picks scoreboard columns for `cols`, dropping the least useful first.
+pub fn board_columns(cols: u64) -> BoardColumns {
+    let agent_width: u64 = if cols >= 100 { 20 } else { 14 }
+    let agent: u64 = 6
+    let status = agent + agent_width + 1
+    let time = status + STATUS_WIDTH
+    let has_time = time + TIME_WIDTH <= cols
+    let changes = if has_time { time + TIME_WIDTH } else { time }
+    let has_changes = has_time && changes + CHANGES_WIDTH <= cols
+    let note = if has_changes { changes + CHANGES_WIDTH } else { changes }
+    let has_pulse = has_changes && cols >= note + 22 + PULSE_LEN + 2
+    let pulse = if has_pulse { cols - PULSE_LEN - 1 } else { cols }
+    let note_end = if has_pulse { pulse - 2 } else { cols }
+    BoardColumns {
+        agent, agent_width, status, time, has_time, changes, has_changes,
+        note, note_width: note_end.saturating_sub(note + 1), pulse, has_pulse,
+    }
+}
+
+priv fn place_text(place: u64) -> str {
+    match place { 0 => "1st", 1 => "2nd", 2 => "3rd", _ => "4th" }
+}
+
+/// The check's verdict in words, plus a warning when existing tests were edited.
+priv fn draw_note(mut g: terminal.Grid, x: u64, y: u64, width: u64, f: Fighter, now_ns: u64) {
+    let (text, color) = match f.verdict {
+        .None => ("", INK),
+        .Running { since_ns } => ("checking ${minutes_text(now_ns.saturating_sub(since_ns))}", INK_MUTED),
+        .Passed => ("✓ check passed", PASS),
+        .Failed { code } => ("✗ check failed ($code)", FAIL),
+        .TimedOut => ("✗ check timed out", FAIL),
+    }
+    let at = put_text(mut g, x, y, width, text, ink(color, GROUND))
+    if f.stat.tests_changed == 0 { return }
+    let gap: u64 = if at > x { 2 } else { 0 }
+    let used = at - x + gap
+    if used + 8 <= width {
+        let _ = put_text(mut g, at + gap, y, width - used, "edited ${plural(f.stat.tests_changed, "test", "tests")}", ink(WARN, GROUND))
+    }
+}
+
+priv fn draw_board_row(mut g: terminal.Grid, c: BoardColumns, y: u64, race: Race, slot: u64, place: Option<u64>, now_ns: u64) {
+    let f = race.fighters[slot]
+    let corner = Corner.of_slot(slot).hex()
+    let status = f.status(now_ns, race.check.is_some())
+    let badge = badge_of(status, now_ns)
+    let _ = terminal.put_str(mut g, 0, y, "▌", ink(corner, GROUND))
+    match place {
+        .Some(p) => { let _ = terminal.put_str(mut g, 2, y, place_text(p), ink_bold(if p == 0 { PASS } else { INK }, GROUND)) },
+        .None => { let _ = terminal.put_str(mut g, 2, y, "–", ink(INK_FAINT, GROUND)) },
+    }
+    let _ = put_text(mut g, c.agent, y, c.agent_width, f.agent.label, ink_bold(corner, GROUND))
+    let _ = put_text(mut g, c.status, y, STATUS_WIDTH - 1, badge.text, ink(badge.color, GROUND))
+    if c.has_time {
+        let at = f.finish_ns ?? (if status is .Working { now_ns } else { f.last_output_ns })
+        let color = if f.finish_ns.is_some() { INK } else { INK_MUTED }
+        let _ = terminal.put_str(mut g, c.time, y, clock_text(at), ink(color, GROUND))
+    }
+    if c.has_changes && f.stat.files > 0 {
+        let at = draw_changes(mut g, c.changes, y, f.stat, PASS, FAIL, GROUND)
+        let _ = terminal.put_str(mut g, at + 2, y, plural(f.stat.files, "file", "files"), ink(INK_MUTED, GROUND))
+    }
+    draw_note(mut g, c.note, y, c.note_width, f, now_ns)
+    if c.has_pulse {
+        for back: u64 in 0..PULSE_LEN {
+            let level = pulse_level(f.pulse_at(now_ns, back))
+            let color = if level == 0 { blend(GROUND, INK_FAINT, 55) } else { corner }
+            let _ = terminal.put_str(mut g, c.pulse + PULSE_LEN - 1 - back, y, bar_glyph(level), ink(color, GROUND))
+        }
+    }
+}
+
+priv fn draw_board(mut g: terminal.Grid, area: ui.tokens.Area, race: Race, now_ns: u64) {
+    if area.h == 0 { return }
+    terminal.clear_rect(mut g, area, ink(INK, GROUND))
+    let c = board_columns(area.w.to_u64())
+    let y = area.y.to_u64()
+    let faint = ink(INK_FAINT, GROUND)
+    let _ = terminal.put_str(mut g, c.agent, y, "agent", faint)
+    let _ = terminal.put_str(mut g, c.status, y, "status", faint)
+    if c.has_time { let _ = terminal.put_str(mut g, c.time, y, "time", faint) }
+    if c.has_changes { let _ = terminal.put_str(mut g, c.changes, y, "changes", faint) }
+    if c.note_width >= 5 { let _ = terminal.put_str(mut g, c.note, y, if race.check.is_some() { "check" } else { "" }, faint) }
+    if c.has_pulse { let _ = terminal.put_str(mut g, c.pulse, y, "activity", faint) }
+    let order = race.ranking()
+    for slot: u64 in 0..race.fighters.len() {
+        let place = order.find_index({ s => s == slot })
+        draw_board_row(mut g, c, y + 1 + slot, race, slot, place, now_ns)
+    }
+}
+
+priv fn draw_footer(mut g: terminal.Grid, area: ui.tokens.Area, race: Race, view: View, now_ns: u64) {
+    terminal.clear_rect(mut g, area, ink(INK, RAISED))
+    let y = area.y.to_u64()
+    let right = area.right()
+    if view.note is .Some(note) && now_ns < note.1 {
+        let _ = put_text(mut g, 1, y, right - 2, note.0, ink(WARN, RAISED))
+        return
+    }
+    if view.is_typing {
+        let label = race.fighters[view.focus].agent.label
+        let at = put_text(mut g, 1, y, right / 2, "typing to $label", ink_bold(Corner.of_slot(view.focus).hex(), RAISED))
+        put_hints(mut g, at + 2, right, y, [KeyHint { key: "ctrl-]", label: "stop typing" }], RAISED)
+        return
+    }
+    put_hints(mut g, 1, right, y, [
+        KeyHint { key: "enter", label: "type" }, KeyHint { key: "tab", label: "next" },
+        KeyHint { key: "z", label: if view.is_zoomed { "show all" } else { "zoom" } },
+        KeyHint { key: "↑↓", label: "scroll" }, KeyHint { key: "q", label: "quit" },
+    ], RAISED)
+}
+
+priv fn draw_dialog(mut g: terminal.Grid, cols: u64, rows: u64, d: Dialog) {
+    let width = std.num.min(cols - 2, 60)
+    let lines = wrap_text(d.body, width - 6)
+    let height = std.num.min(lines.len() + 6, rows)
+    let area = terminal.rect((cols - width) / 2, (rows - height) / 2, width, height)
+    let x = area.x.to_u64() + 3
+    let y = area.y.to_u64()
+    terminal.clear_rect(mut g, area, ink(INK, RAISED))
+    terminal.draw_box(mut g, area, .Rounded, ink(INK_FAINT, RAISED))
+    let _ = put_text(mut g, x, y + 1, width - 6, d.title, ink_bold(INK, RAISED))
+    terminal.push_clip(mut g, terminal.rect(x, y + 2, width - 6, height - 5))
+    for i: u64 in 0..lines.len() { let _ = terminal.put_str(mut g, x, y + 3 + i, lines[i], ink(INK_MUTED, RAISED)) }
+    terminal.pop_clip(mut g)
+    put_hints(mut g, x, area.right() - 2, y + height - 2, [KeyHint { key: "y", label: d.yes.clone() }, KeyHint { key: "n", label: d.no.clone() }], RAISED)
+}
+
+priv fn draw_too_small(mut g: terminal.Grid, cols: u64, rows: u64) {
+    terminal.clear_rect(mut g, terminal.rect(0, 0, cols, rows), ink(INK, GROUND))
+    let lines = ["Make this window bigger", "needs ${MIN_COLS}x$MIN_ROWS, now ${cols}x$rows"]
+    let top = rows.saturating_sub(2) / 2
+    for i: u64 in 0..2 {
+        let width = std.num.min(ui.tokens.str_width_with(lines[i], g.width_method), cols)
+        let _ = put_text(mut g, (cols - width) / 2, top + i, cols, lines[i], ink(if i == 0 { INK } else { INK_MUTED }, GROUND))
+    }
+}
+
+/// The layout for `view` on a `cols` by `rows` screen.
+pub fn View.layout(view: View, cols: u64, rows: u64, count: u64) -> Layout {
+    Layout.compute(cols, rows, count, if view.is_zoomed { .Some(view.focus) } else { .None })
+}
+
+/// Draws one frame. `now_ns` counts from the start of the race.
+pub fn draw_race(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: View, now_ns: u64) {
+    terminal.hide_cursor(mut g)
+    if is_too_small(g.cols, g.rows) {
+        let cols = g.cols
+        let rows = g.rows
+        draw_too_small(mut g, cols, rows)
+        return
+    }
+    let l = view.layout(g.cols, g.rows, race.fighters.len())
+    // The gutters between panes show the ground colour.
+    terminal.clear_rect(mut g, terminal.rect(0, 1, l.cols, l.rows - 2), ink(INK, GROUND))
+    draw_header(mut g, l.header, race, now_ns)
+    for p in l.panes {
+        panes[p.slot].paint(mut g, p.body)
+        draw_title(mut g, p.title, race, p.slot, view, panes[p.slot].term.viewport_offset(), now_ns)
+        if view.is_typing && view.focus == p.slot && view.dialog.is_none() {
+            if panes[p.slot].cursor_in(p.body) is .Some(at) { terminal.set_cursor(mut g, at.0, at.1, true) }
+        }
+    }
+    draw_board(mut g, l.board, race, now_ns)
+    draw_footer(mut g, l.footer, race, view, now_ns)
+    if view.dialog is .Some(d) { draw_dialog(mut g, l.cols, l.rows, d) }
+}

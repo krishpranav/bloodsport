@@ -1,0 +1,162 @@
+/// The agents a race can hold and the exact command each one starts with. The task always travels
+/// as one argument, never through a shell, so nothing in it can run as a command.
+namespace bloodsport
+
+/// Something the user typed that Bloodsport can't use, with a message that says how to fix it.
+@derive(Eq, Show)
+pub struct BadInput { pub why: str }
+
+/// One contestant.
+@derive(Eq, Show)
+pub struct Agent {
+    /// Name on screen, unique in the race: `claude`, `claude:opus`, `codex-2`.
+    pub label: str,
+    /// `label` as a safe folder and git ref name, also unique.
+    pub slug: str,
+    pub program: str,
+    pub args: Vec<str>,
+}
+
+/// Agents Bloodsport knows how to start, in the order it looks for them.
+pub const KNOWN_AGENTS: [str; 4] = ["claude", "codex", "gemini", "opencode"]
+
+/// Longest task accepted, well under every system's argument limit.
+pub const MAX_TASK_BYTES: u64 = 100_000
+
+/// Checks `task` before it is handed to an agent as an argument.
+pub fn check_task(task: str) -> str fails { BadInput } {
+    let clean = task.trim()
+    if clean.is_empty() { fail BadInput { why: "the task is empty; say what the agents should do" } }
+    if clean.starts_with("-") {
+        fail BadInput { why: "the task can't start with '-', because agents would read it as an option" }
+    }
+    if clean.len() > MAX_TASK_BYTES {
+        fail BadInput { why: "the task is too long; put the details in a file and name that file in the task" }
+    }
+    for b in std.bytes.of_str(clean) {
+        if b == 0 { fail BadInput { why: "the task contains a NUL byte" } }
+    }
+    clean
+}
+
+priv fn is_name_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+priv fn is_model_byte(b: u8) -> bool {
+    is_name_byte(b) || b == '.' || b == '/' || b == ':' || b == '@' || b == '[' || b == ']'
+}
+
+priv fn is_all(s: str, accepts: (u8) -> bool) -> bool {
+    for b in std.bytes.of_str(s) {
+        if !accepts(b) { return false }
+    }
+    s.len() > 0
+}
+
+/// Every byte outside `[A-Za-z0-9_-]` becomes `-`, so the result is safe in paths and git refs.
+priv fn slug_of(label: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(label) {
+        out.push_byte(if is_name_byte(b) { b } else { '-' })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn known_args(id: str, model: Option<str>, task: str) -> Option<Vec<str>> {
+    let args: Vec<str> = []
+    if model is .Some(name) {
+        args.push("--model")
+        args.push(name.clone())
+    }
+    match id {
+        "claude" | "codex" => args.push(task.clone()),
+        "gemini" => args.push("--prompt-interactive=$task"),
+        "opencode" => args.push("--prompt=$task"),
+        _ => return .None,
+    }
+    .Some(args)
+}
+
+/// Reads one entry of `--agents`: `claude`, `claude:opus`, or `name=command`.
+///
+/// A custom command runs in `sh`, with the task as its last argument, or in place of `{task}`.
+priv fn parse_one(entry: str, task: str) -> Agent fails { BadInput } {
+    let eq = entry.find("=") ?? entry.len()
+    if eq < entry.len() {
+        let name = entry[0..eq].trim()
+        let command = entry[eq + 1..entry.len()].trim()
+        if !is_all(name, is_name_byte) {
+            fail BadInput { why: "'$name' can't be an agent name; use letters, digits, '-' and '_'" }
+        }
+        if command.is_empty() { fail BadInput { why: "agent '$name' has no command after '='" } }
+        let script = if command.contains("{task}") { command.replace("{task}", "\"$$1\"") } else { "$command \"$$1\"" }
+        return Agent { label: name.clone(), slug: name, program: "/bin/sh", args: ["-c", script, "sh", task.clone()] }
+    }
+    let colon = entry.find(":") ?? entry.len()
+    let id = entry[0..colon].clone()
+    let model: Option<str> = if colon < entry.len() { .Some(entry[colon + 1..entry.len()].clone()) } else { .None }
+    if model is .Some(name) && (!is_all(name, is_model_byte) || name.starts_with("-")) {
+        fail BadInput { why: "'$entry' has a model name that doesn't look right" }
+    }
+    let .Some(args) = known_args(id, model, task) else {
+        fail BadInput { why: "unknown agent '$id'; use claude, codex, gemini, opencode, or name=command" }
+    }
+    Agent { label: entry.clone(), slug: slug_of(entry), program: id, args }
+}
+
+priv fn is_slug_taken(agents: Vec<Agent>, slug: str) -> bool {
+    for a in agents {
+        if a.slug == slug { return true }
+    }
+    false
+}
+
+/// Reads `--agents`, giving repeated agents their own numbered names.
+pub fn parse_agents(spec: str, task: str) -> Vec<Agent> fails { BadInput } {
+    let agents: Vec<Agent> = []
+    for raw in spec.split(",") {
+        let entry = raw.trim()
+        if entry.is_empty() { continue }
+        let agent = parse_one(entry, task)?
+        let base_label = agent.label.clone()
+        let base_slug = agent.slug.clone()
+        let n = 2u64
+        while is_slug_taken(agents, agent.slug) {
+            agent.label = "$base_label-$n"
+            agent.slug = "$base_slug-$n"
+            n += 1
+        }
+        agents.push(agent)
+    }
+    if agents.len() < 2 {
+        fail BadInput { why: "a race needs at least two agents, like --agents claude,codex or --agents claude:opus,claude:sonnet" }
+    }
+    if agents.len() > MAX_FIGHTERS { fail BadInput { why: "a race holds at most $MAX_FIGHTERS agents" } }
+    agents
+}
+
+/// The first two known agents installed on this machine, as an `--agents` value.
+pub fn default_agents() -> str needs { std.sys.Env, std.sys.Fs } fails { BadInput } {
+    let found: Vec<str> = []
+    for id in KNOWN_AGENTS {
+        if found.len() < 2 && std.sys.which(id, .BinaryOnly).is_some() { found.push(id.clone()) }
+    }
+    if found.len() == 0 {
+        fail BadInput { why: "no coding agent found on your PATH; install claude, codex, gemini or opencode, or try 'bloodsport demo'" }
+    }
+    if found.len() == 1 {
+        let only = found[0]
+        fail BadInput { why: "only '$only' is installed, and a race needs two; pit two models against each other with --agents $only:MODEL,$only:MODEL" }
+    }
+    std.text.join(found, ",")
+}
+
+/// Fails with a clear message when an agent's program isn't installed.
+pub fn check_installed(agents: Vec<Agent>) needs { std.sys.Env, std.sys.Fs } fails { BadInput } {
+    for a in agents {
+        if std.sys.which(a.program, .BinaryOnly).is_none() {
+            fail BadInput { why: "'${a.program}' isn't installed, or isn't on your PATH" }
+        }
+    }
+}

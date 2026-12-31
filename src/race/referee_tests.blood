@@ -1,0 +1,174 @@
+namespace bloodsport
+
+priv const SEC: u64 = NS_PER_SEC
+
+priv fn fighter(name: str) -> Fighter {
+    Fighter.new(Agent { label: name.clone(), slug: name.clone(), program: name.clone(), args: [] }, "/tmp/$name")
+}
+
+priv fn stat_with(files: u64, tree: str) -> DiffStat { DiffStat { files, added: 3, tree: tree.clone() } }
+
+priv fn race_of(names: [str], check: Option<str>) -> Race {
+    let race = Race { id: "r", task: "t", check: check.clone(), base: "b", fighters: [] }
+    for n in names { race.fighters.push(fighter(n)) }
+    race
+}
+
+test "an agent works while it makes noise and needs you once quiet" {
+    let f = fighter("a")
+    f.saw_output(10, 5 * SEC)
+    assert f.status(5 * SEC, true) == .Working
+    assert f.status(5 * SEC + QUIET_NS - 1, true) == .Working
+    assert f.status(5 * SEC + QUIET_NS, true) == .NeedsYou { quiet_ns: QUIET_NS }
+}
+
+test "each quiet spell is checked once, and new output earns another check" {
+    let f = fighter("a")
+    f.saw_output(10, SEC)
+    assert f.next_job(SEC + 1) == .None
+    assert f.next_job(SEC + MEASURE_EVERY_NS) == .Some(.Measure)
+    assert f.next_job(SEC + QUIET_NS) == .Some(.Check)
+    f.start_job(.Check, SEC + QUIET_NS)
+    assert f.next_job(20 * SEC) == .None
+    f.checked(stat_with(1, "t1"), .Failed { code: 1 }, "left")
+    assert f.verdict == .Failed { code: 1 }
+    assert f.next_job(30 * SEC) == .None
+    f.saw_output(5, 31 * SEC)
+    assert f.next_job(31 * SEC + QUIET_NS) == .Some(.Check)
+}
+
+test "the finish time is the agent's last work, not the end of the check" {
+    let f = fighter("a")
+    f.saw_output(10, 60 * SEC)
+    f.start_job(.Check, 63 * SEC)
+    f.checked(stat_with(2, "good"), .Passed, "left")
+    assert f.finish_ns == .Some(60 * SEC)
+    assert f.passed_tree == "good"
+    assert f.status(200 * SEC, true) == .Passed
+    assert f.next_job(200 * SEC) == .None
+}
+
+test "a pass is dropped when the agent went back to work during the check" {
+    let f = fighter("a")
+    f.saw_output(10, 60 * SEC)
+    f.start_job(.Check, 63 * SEC)
+    f.saw_output(10, 64 * SEC)
+    f.checked(stat_with(2, "moving"), .Passed, "left")
+    assert f.verdict == .None
+    assert f.finish_ns.is_none()
+    assert f.next_job(64 * SEC + QUIET_NS) == .Some(.Check)
+}
+
+test "files measured after a pass don't replace the winning files" {
+    let f = fighter("a")
+    f.saw_output(1, SEC)
+    f.start_job(.Check, 5 * SEC)
+    f.checked(stat_with(2, "good"), .Passed, "left")
+    f.measured(stat_with(9, "later"))
+    assert f.stat.files == 2
+}
+
+test "an agent that changed nothing can't finish" {
+    let f = fighter("a")
+    f.saw_output(1, SEC)
+    f.start_job(.Check, 5 * SEC)
+    f.checked(DiffStat { tree: "same" }, .NoChanges, "left")
+    assert f.verdict == .None
+    assert f.finish_ns.is_none()
+    assert f.status(6 * SEC, true) is .NeedsYou { .. }
+}
+
+test "a crashed agent shows its exit code, unless its work already passed" {
+    let f = fighter("a")
+    f.saw_output(1, SEC)
+    f.exit_code = .Some(3)
+    assert f.status(SEC, true) == .Exited { code: 3 }
+    f.verdict = .Passed
+    assert f.status(SEC, true) == .Passed
+}
+
+test "without a check, stopping after changes is done, and more work un-finishes it" {
+    let f = fighter("a")
+    f.saw_output(1, SEC)
+    f.start_job(.Check, 4 * SEC)
+    f.checked(stat_with(1, "x"), .NoCheck, "left")
+    assert f.status(5 * SEC, false) == .Done
+    f.saw_output(1, 6 * SEC)
+    assert f.status(6 * SEC, false) == .Working
+}
+
+test "places go by finish time" {
+    let race = race_of(["a", "b", "c"], .Some("true"))
+    race.fighters[0].verdict = .Passed
+    race.fighters[0].finish_ns = .Some(90 * SEC)
+    race.fighters[2].verdict = .Passed
+    race.fighters[2].finish_ns = .Some(40 * SEC)
+    assert race.ranking() == [2u64, 0]
+    assert race.winner() == .Some(2)
+}
+
+test "nobody wins while an earlier finisher is still being checked" {
+    let race = race_of(["slow-check", "fast-check"], .Some("true"))
+    race.fighters[0].last_output_ns = 50 * SEC
+    race.fighters[0].start_job(.Check, 53 * SEC)
+    race.fighters[1].verdict = .Passed
+    race.fighters[1].finish_ns = .Some(70 * SEC)
+    assert race.winner().is_none()
+    race.fighters[0].checked(stat_with(1, "t"), .Failed { code: 1 }, "t")
+    assert race.winner() == .Some(1)
+}
+
+test "without a check there is a ranking but no winner" {
+    let race = race_of(["a", "b"], .None)
+    race.fighters[1].finish_ns = .Some(3 * SEC)
+    assert race.ranking() == [1u64]
+    assert race.winner().is_none()
+}
+
+test "the activity graph forgets old seconds and never mixes them up" {
+    let f = fighter("a")
+    f.saw_output(100, 2 * SEC)
+    f.saw_output(50, 2 * SEC + 1)
+    f.saw_output(7, 4 * SEC)
+    assert f.pulse_at(4 * SEC, 0) == 7
+    assert f.pulse_at(4 * SEC, 1) == 0
+    assert f.pulse_at(4 * SEC, 2) == 150
+    assert f.pulse_at(4 * SEC, 9) == 0
+    assert f.pulse_at(27 * SEC, 23) == 7
+    assert f.pulse_at(28 * SEC, 23) == 0
+    f.saw_output(1, 500 * SEC)
+    for back: u64 in 1..PULSE_LEN { assert f.pulse_at(500 * SEC, back) == 0 }
+}
+
+test "files already judged keep their verdict" {
+    let f = fighter("a")
+    f.saw_output(1, SEC)
+    f.start_job(.Check, 4 * SEC)
+    f.check_started(5 * SEC)
+    assert f.status(5 * SEC, true) == .Checking
+    f.checked(stat_with(1, "x"), .Failed { code: 2 }, "x")
+    f.saw_output(1, 10 * SEC)
+    f.start_job(.Check, 14 * SEC)
+    assert f.verdict == .Failed { code: 2 }
+    f.checked(stat_with(1, "x"), .Unchanged, "x")
+    assert f.verdict == .Failed { code: 2 }
+}
+
+test "a dropped result doesn't count as having judged the files" {
+    let f = fighter("a")
+    f.saw_output(1, SEC)
+    f.start_job(.Check, 4 * SEC)
+    f.saw_output(1, 5 * SEC)
+    f.checked(stat_with(1, "x"), .Failed { code: 2 }, "x")
+    assert f.known_tree == ""
+}
+
+test "a broken job frees the agent for the next one" {
+    let f = fighter("a")
+    f.saw_output(1, SEC)
+    f.start_job(.Check, 4 * SEC)
+    f.check_started(4 * SEC)
+    f.job_broke()
+    assert f.verdict == .None
+    assert !f.is_job_running
+}

@@ -1,0 +1,69 @@
+/// Colours for every surface and state. Each agent fights out of its own corner, and that corner's
+/// colour follows it through the title bar, the scoreboard and the replay.
+namespace bloodsport
+
+/// The corner an agent fights out of, by its place in `--agents`.
+@derive(Copy, Eq, Show)
+pub enum Corner { Red, Blue, Amber, Violet }
+
+/// The most agents one race can hold.
+pub const MAX_FIGHTERS: u64 = 4
+
+/// The corner for the agent at `slot` (`0..MAX_FIGHTERS`).
+pub fn Corner.of_slot(slot: u64) -> Corner {
+    match slot {
+        0 => .Red,
+        1 => .Blue,
+        2 => .Amber,
+        _ => .Violet,
+    }
+}
+
+/// The corner's colour as `0xRRGGBB`.
+pub fn Corner.hex(c: Corner) -> u32 {
+    match c {
+        .Red => 0xFF5C5C,
+        .Blue => 0x5CA8FF,
+        .Amber => 0xFFB84D,
+        .Violet => 0xB48CFF,
+    }
+}
+
+/// Fixed colours, as `0xRRGGBB`.
+pub const INK: u32 = 0xE8EAF0
+pub const INK_MUTED: u32 = 0x9AA1B2
+pub const INK_FAINT: u32 = 0x5D6475
+pub const GROUND: u32 = 0x0B0C10
+pub const SURFACE: u32 = 0x12141A
+pub const RAISED: u32 = 0x1B1E27
+pub const PASS: u32 = 0x4ADE80
+pub const FAIL: u32 = 0xFF8A65
+pub const WARN: u32 = 0xFACC15
+
+/// The sixteen ANSI colours agents draw with, so a pane looks the same in every terminal.
+pub const ANSI_HEX: [u32; 16] = [
+    0x1B1E27, 0xFF6B6B, 0x4ADE80, 0xFACC15, 0x6CA8FF, 0xC792EA, 0x5FD7D7, 0xD5D9E4,
+    0x5D6475, 0xFF8F8F, 0x7CF0A5, 0xFFE066, 0x92C1FF, 0xDDB3F7, 0x8BE9E9, 0xFFFFFF,
+]
+
+priv fn mix_channel(base: u32, over: u32, shift: u32, percent: u32) -> u32 {
+    let b = (base >> shift) & 0xFF
+    let o = (over >> shift) & 0xFF
+    ((b * (100 - percent) + o * percent + 50) / 100) << shift
+}
+
+/// `over` laid on `base` at `percent` opacity (`0..=100`).
+pub fn blend(base: u32, over: u32, percent: u32) -> u32 {
+    let p = std.num.min(percent, 100)
+    mix_channel(base, over, 16, p) | mix_channel(base, over, 8, p) | mix_channel(base, over, 0, p)
+}
+
+/// A plain style: `fg` on `bg`.
+pub fn ink(fg: u32, bg: u32) -> terminal.Style {
+    terminal.style_fg_bg(terminal.hex_color(fg), terminal.hex_color(bg))
+}
+
+/// A bold style: `fg` on `bg`.
+pub fn ink_bold(fg: u32, bg: u32) -> terminal.Style {
+    terminal.style_full(terminal.hex_color(fg), terminal.hex_color(bg), terminal.ATTR_BOLD)
+}

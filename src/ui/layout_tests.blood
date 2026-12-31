@@ -1,0 +1,107 @@
+namespace bloodsport
+
+/// Counts how many rectangles own each cell and checks that nothing overlaps or leaves the screen.
+/// Returns the number of cells no rectangle owns (the gutters).
+priv fn unowned_cells(l: Layout) -> u64 {
+    let owners: Vec<u8> = Vec.filled(l.cols * l.rows, 0u8)
+    let areas: Vec<ui.tokens.Area> = [l.header, l.board, l.footer]
+    for p in l.panes {
+        areas.push(p.title)
+        areas.push(p.body)
+    }
+    for a in areas {
+        assert a.right() <= l.cols
+        assert a.bottom() <= l.rows
+        for row in a.y.to_u64()..a.bottom() {
+            for col in a.x.to_u64()..a.right() {
+                owners[row * l.cols + col] += 1
+            }
+        }
+    }
+    let free = 0u64
+    for n in owners {
+        assert n <= 1
+        if n == 0 { free += 1 }
+    }
+    free
+}
+
+priv fn gutter_cells(l: Layout) -> u64 {
+    let total = 0u64
+    for p in l.panes {
+        if p.title.right() < l.cols { total += p.title.h.to_u64() + p.body.h.to_u64() }
+    }
+    total
+}
+
+test "rectangles tile the screen at every size and agent count" {
+    for count: u64 in 1..=MAX_FIGHTERS {
+        for cols: u64 in [40u64, 41, 57, 79, 80, 100, 116, 117, 118, 119, 120, 121, 160, 175, 176, 177, 200, 237, 299, 300] {
+            for rows: u64 in [12u64, 13, 19, 20, 21, 24, 25, 37, 50, 99, 100] {
+                let l = Layout.compute(cols, rows, count, .None)
+                assert l.panes.len() == count
+                assert unowned_cells(l) == gutter_cells(l)
+            }
+        }
+    }
+}
+
+test "every pane keeps a usable terminal at the smallest size" {
+    for count: u64 in 1..=MAX_FIGHTERS {
+        let l = Layout.compute(MIN_COLS, MIN_ROWS, count, .None)
+        for p in l.panes {
+            assert p.body.w.to_u64() == MIN_COLS
+            assert p.body.h >= 1
+        }
+    }
+}
+
+test "two agents share a wide screen evenly and stack on a narrow one" {
+    let wide = Layout.compute(161, 40, 2, .None)
+    assert wide.panes[0].body.w == 80
+    assert wide.panes[1].body.w == 80
+    assert wide.panes[0].title.y == wide.panes[1].title.y
+    let narrow = Layout.compute(80, 40, 2, .None)
+    assert narrow.panes[0].body.w == 80
+    assert narrow.panes[1].title.y > narrow.panes[0].title.y
+}
+
+test "panes beside each other never differ by more than one cell" {
+    for cols: u64 in 117..=300 {
+        let l = Layout.compute(cols, 40, 3, .None)
+        if l.panes[0].title.y == l.panes[2].title.y {
+            for a in l.panes {
+                for b in l.panes { assert a.body.w <= b.body.w + 1 }
+            }
+        }
+    }
+}
+
+test "four agents make a two by two grid" {
+    let l = Layout.compute(200, 50, 4, .None)
+    assert l.panes[0].title.y == l.panes[1].title.y
+    assert l.panes[2].title.y == l.panes[3].title.y
+    assert l.panes[0].title.x == l.panes[2].title.x
+}
+
+test "zoom gives one agent all the space" {
+    let l = Layout.compute(200, 50, 3, .Some(2))
+    assert l.panes.len() == 1
+    assert l.panes[0].slot == 2
+    assert l.panes[0].body.w == 200
+    assert unowned_cells(l) == 0
+    assert l.pane_of(0).is_none()
+}
+
+test "short screens drop the scoreboard" {
+    assert Layout.compute(120, 19, 2, .None).board.h == 0
+    assert Layout.compute(120, 20, 2, .None).board.h == 3
+}
+
+test "pane_at finds panes and nothing in the gutter" {
+    let l = Layout.compute(161, 40, 2, .None)
+    assert (l.pane_at(0, 1) ?? l.panes[1]).slot == 0
+    assert l.pane_at(80, 5).is_none()
+    assert (l.pane_at(81, 5) ?? l.panes[0]).slot == 1
+    assert l.pane_at(5, 0).is_none()
+}

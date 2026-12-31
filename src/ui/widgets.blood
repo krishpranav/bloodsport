@@ -1,0 +1,83 @@
+/// Small drawing helpers shared by every part of the screen. All of them clip.
+namespace bloodsport
+
+/// Draws `s` in at most `width` cells with `…` when cut, and returns the column after it.
+pub fn put_text(mut g: terminal.Grid, x: u64, y: u64, width: u64, s: str, style: terminal.Style) -> u64 {
+    terminal.put_str_fit(mut g, x, y, width, s, style, .Right)
+}
+
+/// Draws `s` so it ends just before column `right`, and returns the column it starts on. Draws
+/// nothing and returns `right` when it wouldn't fit after `left`.
+pub fn put_right(mut g: terminal.Grid, left: u64, right: u64, y: u64, s: str, style: terminal.Style) -> u64 {
+    let width = ui.tokens.str_width_with(s, g.width_method)
+    if left + width > right { return right }
+    let _ = terminal.put_str(mut g, right - width, y, s, style)
+    right - width
+}
+
+/// One key and what it does, as shown in the footer.
+pub struct KeyHint { pub key: str, pub label: str }
+
+/// Draws hints left to right from `x`, leaving out any that don't fit whole.
+pub fn put_hints(mut g: terminal.Grid, x: u64, right: u64, y: u64, hints: [KeyHint], bg: u32) {
+    let at = x
+    for h in hints {
+        let key = " ${h.key} "
+        let label = " ${h.label}  "
+        let width = ui.tokens.str_width_with(key, g.width_method) + ui.tokens.str_width_with(label, g.width_method)
+        // The two trailing spaces may fall off the edge.
+        if at + width > right + 2 { return }
+        at = terminal.put_str(mut g, at, y, key, ink_bold(INK, blend(bg, INK, 16)))
+        at = terminal.put_str(mut g, at, y, label, ink(INK_MUTED, bg))
+    }
+}
+
+/// Breaks `s` into lines of at most `width` cells, at spaces where it can.
+pub fn wrap_text(s: str, width: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    for word in s.split(" ") {
+        let rest = word.clone()
+        let gap: u64 = if line.is_empty() { 0 } else { 1 }
+        let used = ui.tokens.str_width_with(line, .Unicode)
+        if used + gap + ui.tokens.str_width_with(rest, .Unicode) > width && !line.is_empty() {
+            lines.push(std.mem.replace(mut line, ""))
+        }
+        while ui.tokens.str_width_with(rest, .Unicode) > width && width > 1 {
+            let head = ui.tokens.fit_with(rest, width, .Right, .Unicode)
+            let kept = head.len() - "…".len()
+            if kept == 0 { break }
+            lines.push(rest[0..kept].clone())
+            rest = rest[kept..rest.len()].clone()
+        }
+        if !line.is_empty() { line.push(" ") }
+        line.push(rest)
+    }
+    if !line.is_empty() { lines.push(line) }
+    lines
+}
+
+/// Braille spinner frame for `now_ns`, ten frames a second.
+pub fn spinner(now_ns: u64) -> str {
+    let frames: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    frames[now_ns / (NS_PER_SEC / 10) % 10].clone()
+}
+
+/// Bar height `0..=7` for `bytes` of output in a second. Each step is four times the last, so a
+/// lone spinner and a flood of code both show.
+pub fn pulse_level(bytes: u32) -> u64 {
+    if bytes == 0 { return 0 }
+    let level = 1u64
+    let limit = 32u32
+    while level < 7 && bytes >= limit {
+        level += 1
+        limit = limit * 4
+    }
+    level
+}
+
+/// The block character for a bar height of `level` (`0..=7`).
+pub fn bar_glyph(level: u64) -> str {
+    let bars: [str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+    bars[std.num.min(level, 7)].clone()
+}

@@ -1,0 +1,43 @@
+namespace bloodsport
+
+/// WCAG relative luminance contrast between two colours.
+priv fn luminance(hex: u32) -> f64 {
+    let channel = [0.0f64, 0.0, 0.0]
+    for i: u64 in 0..3 {
+        let c = ((hex >> (16 - i.to_u32() * 8)) & 0xFF).to_f64() / 255.0
+        channel[i] = if c <= 0.03928 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+    }
+    0.2126 * channel[0] + 0.7152 * channel[1] + 0.0722 * channel[2]
+}
+
+priv fn contrast(a: u32, b: u32) -> f64 {
+    let la = luminance(a)
+    let lb = luminance(b)
+    if la > lb { (la + 0.05) / (lb + 0.05) } else { (lb + 0.05) / (la + 0.05) }
+}
+
+test "blend covers both ends and the middle" {
+    assert blend(0x000000, 0xFFFFFF, 0) == 0x000000
+    assert blend(0x000000, 0xFFFFFF, 100) == 0xFFFFFF
+    assert blend(0x000000, 0xFFFFFF, 50) == 0x808080
+    assert blend(0x102030, 0x102030, 37) == 0x102030
+}
+
+test "every slot has its own corner colour" {
+    for a: u64 in 0..MAX_FIGHTERS {
+        for b: u64 in 0..MAX_FIGHTERS {
+            if a != b { assert Corner.of_slot(a).hex() != Corner.of_slot(b).hex() }
+        }
+    }
+}
+
+test "text and state colours stay readable on every surface" {
+    for surface in [GROUND, SURFACE, RAISED] {
+        for color in [INK, INK_MUTED, PASS, FAIL, WARN] {
+            assert contrast(color, surface) >= 4.5
+        }
+        for slot: u64 in 0..MAX_FIGHTERS {
+            assert contrast(Corner.of_slot(slot).hex(), surface) >= 4.5
+        }
+    }
+}

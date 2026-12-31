@@ -1,0 +1,28 @@
+/// Command-line shape. Parsing is derived, so help text and errors stay in step with the code.
+namespace bloodsport
+
+pub const VERSION: str = "0.1.0"
+
+/// Race coding agents on the same task and keep the winner's code.
+@derive(cli.Command)
+@cli.Command(name: "bloodsport")
+pub enum Cli {
+    @cli.Command(root: true, help: "Race coding agents on the same task and keep the winner's code")
+    Race {
+        @cli.Command(short: "a", value_name: "LIST", last_wins: true, help: "Agents to race: claude, codex, gemini, opencode, claude:MODEL or name=command (default: the first two installed)")
+        agents: Option<str>,
+        @cli.Command(short: "c", value_name: "COMMAND", last_wins: true, help: "Command that proves the task is done; the first agent to pass it wins")
+        check: Option<str>,
+        @cli.Command(value_name: "COMMAND", last_wins: true, help: "Command to run in each worktree before the race, like \"npm ci\"")
+        setup: Option<str>,
+        @cli.Command(short: "y", help: "Start without asking")
+        yes: bool,
+        @cli.Command(positional: true, value_name: "TASK", help: "What the agents should do, in quotes")
+        task: Option<str>,
+    },
+}
+
+/// Reads the command line.
+pub fn parse_cli(words: Vec<str>) -> Cli fails { cli.Usage } {
+    cli.parse_versioned<Cli>("bloodsport", VERSION, words)?
+}

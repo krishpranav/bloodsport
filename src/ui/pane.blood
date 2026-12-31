@@ -1,0 +1,98 @@
+/// One agent's live terminal, and how it is painted. The emulator owns the content; painting maps
+/// its cells one to one onto the screen, with Bloodsport's colours behind the agent's.
+namespace bloodsport
+
+/// Lines of history kept per agent.
+priv const SCROLLBACK_LINES: u64 = 5_000
+
+pub struct Pane {
+    pub term: vt.Terminal,
+    pub snap: vt.Snapshot,
+}
+
+priv fn rgb_of(hex: u32) -> vt.Rgb {
+    vt.Rgb.new(((hex >> 16) & 0xFF).to_u8(), ((hex >> 8) & 0xFF).to_u8(), (hex & 0xFF).to_u8())
+}
+
+/// The palette agents see when they ask for the terminal's colours.
+priv fn pane_palette() -> vt.Palette {
+    let palette = vt.Palette.default_dark()
+    for i: u64 in 0..16 { palette.base_ansi[i] = rgb_of(ANSI_HEX[i]) }
+    palette.base_fg = rgb_of(INK)
+    palette.base_bg = rgb_of(SURFACE)
+    palette.base_cursor = rgb_of(INK)
+    palette
+}
+
+/// An empty terminal of `cols` by `rows`.
+pub fn Pane.new(cols: u64, rows: u64) -> Pane {
+    let term = vt.Terminal.with_config(vt.Config {
+        size: vt.GridSize { rows, cols },
+        scrollback: .Lines(SCROLLBACK_LINES),
+        color_scheme: .Dark,
+    })
+    term.set_palette(pane_palette())
+    Pane { term, snap: vt.Snapshot.empty() }
+}
+
+/// The colour `packed` stands for in `term`, or `fallback` when it's the default colour.
+priv fn color_of(term: vt.Terminal, packed: ui.tokens.PackedColor, fallback: u32) -> terminal.Color {
+    match vt.Color.from_packed(packed) {
+        .Default => terminal.hex_color(fallback),
+        .Indexed(idx) => {
+            let c = term.palette_color(.Palette(idx))
+            terminal.rgb(c.r, c.g, c.b)
+        },
+        .Rgb { r, g, b } => terminal.rgb(r, g, b),
+    }
+}
+
+/// Converts an agent's cell style. Reverse video is resolved here, because "default" means
+/// Bloodsport's colours, which the outer terminal doesn't know.
+pub fn style_of(term: vt.Terminal, s: vt.Style) -> terminal.Style {
+    let fg = color_of(term, s.fg, INK)
+    let bg = color_of(term, s.bg, SURFACE)
+    let bits = s.attrs & ~vt.ATTR_REVERSE
+    if !(s.underline is .None) { bits = bits | vt.ATTR_UNDERLINE }
+    let attr = terminal.Attr { bits }
+    if s.has_attr(vt.ATTR_REVERSE) { terminal.style_full(bg, fg, attr) } else { terminal.style_full(fg, bg, attr) }
+}
+
+/// Draws one run so each character lands on the column the emulator gave it.
+priv fn paint_run(mut g: terminal.Grid, area: ui.tokens.Area, row: u64, run: vt.CellRun, style: terminal.Style) {
+    let x = area.x.to_u64() + run.start_col
+    let width = run.end_col - run.start_col
+    let _ = terminal.put_str_clipped(mut g, x, row, width, run.text, style)
+}
+
+/// Paints the pane's terminal into `area`. Cells outside the terminal get the plain surface.
+pub fn Pane.paint(mut p: Pane, mut g: terminal.Grid, area: ui.tokens.Area) {
+    p.term.snapshot_into(mut p.snap)
+    terminal.push_clip(mut g, area)
+    terminal.clear_rect(mut g, area, ink(INK, SURFACE))
+    let rows = std.num.min(p.snap.rows.len(), area.h.to_u64())
+    for i in 0..rows {
+        let row = area.y.to_u64() + i
+        for span in p.snap.rows[i].bg_spans {
+            let strip = terminal.rect(area.x.to_u64() + span.start_col, row, span.end_col - span.start_col, 1)
+            let bg = color_of(p.term, span.color.to_packed(), SURFACE)
+            terminal.clear_rect(mut g, strip, terminal.style_fg_bg(terminal.hex_color(INK), bg))
+        }
+        for run in p.snap.rows[i].runs {
+            paint_run(mut g, area, row, run, style_of(p.term, run.style))
+        }
+    }
+    terminal.pop_clip(mut g)
+}
+
+/// Where the agent's cursor sits on screen, when it's visible inside `area`.
+pub fn Pane.cursor_in(p: Pane, area: ui.tokens.Area) -> Option<(u64, u64)> {
+    match p.snap.cursor {
+        .Visible { row, col, .. } => {
+            let x = area.x.to_u64() + col
+            let y = area.y.to_u64() + row
+            if area.contains(x, y) { .Some((x, y)) } else { .None }
+        },
+        .Hidden | .ScrolledAway => .None,
+    }
+}

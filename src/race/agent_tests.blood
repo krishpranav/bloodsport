@@ -1,0 +1,73 @@
+namespace bloodsport
+
+priv fn why_not(spec: str) -> str {
+    try { let _ = parse_agents(spec, "fix it")?; "" } catch { BadInput { why } => why }
+}
+
+priv fn why_task(task: str) -> str {
+    try { let _ = check_task(task)?; "" } catch { BadInput { why } => why }
+}
+
+test "known agents get the task as one argument" {
+    let agents = parse_agents("claude, codex,gemini,opencode", "fix; rm -rf $$HOME")?
+    assert agents.len() == 4
+    assert agents[0].program == "claude"
+    assert agents[0].args == ["fix; rm -rf $$HOME"]
+    assert agents[1].args == ["fix; rm -rf $$HOME"]
+    assert agents[2].args == ["--prompt-interactive=fix; rm -rf $$HOME"]
+    assert agents[3].args == ["--prompt=fix; rm -rf $$HOME"]
+}
+
+test "no built-in agent is ever told to skip its permission prompts" {
+    for a in parse_agents("claude:opus,codex:o3,gemini:pro,opencode:x/y", "t")? {
+        for arg in a.args {
+            for flag in ["dangerous", "skip", "yolo", "bypass", "full-auto", "never", "approval"] {
+                assert !arg.contains(flag)
+            }
+        }
+    }
+}
+
+test "models race each other under their own names" {
+    let agents = parse_agents("claude:opus,claude:sonnet", "t")?
+    assert agents[0].label == "claude:opus"
+    assert agents[0].slug == "claude-opus"
+    assert agents[0].args == ["--model", "opus", "t"]
+    assert agents[1].args == ["--model", "sonnet", "t"]
+}
+
+test "repeated agents are numbered" {
+    let agents = parse_agents("codex,codex,codex", "t")?
+    assert agents[0].label == "codex"
+    assert agents[1].label == "codex-2"
+    assert agents[2].slug == "codex-3"
+}
+
+test "names that differ only in punctuation still get separate folders" {
+    let agents = parse_agents("claude:a/b,claude:a.b", "t")?
+    assert agents[0].slug != agents[1].slug
+}
+
+test "custom commands receive the task as a shell argument, not as shell text" {
+    let agents = parse_agents("mine=./run.sh --fast,other=tool {task} --end", "a \"b\" $$(id)")?
+    assert agents[0].program == "/bin/sh"
+    assert agents[0].args == ["-c", "./run.sh --fast \"$$1\"", "sh", "a \"b\" $$(id)"]
+    assert agents[1].args[1] == "tool \"$$1\" --end"
+}
+
+test "bad agent lists say what to do instead" {
+    assert why_not("claude").contains("at least two")
+    assert why_not("claude,codex,gemini,opencode,claude").contains("at most 4")
+    assert why_not("claude,cluade").contains("unknown agent 'cluade'")
+    assert why_not("claude,../x=ls").contains("can't be an agent name")
+    assert why_not("claude,x=").contains("no command")
+    assert why_not("claude,codex:--yolo").contains("model name")
+}
+
+test "tasks are trimmed and checked" {
+    assert check_task("  fix the bug \n")? == "fix the bug"
+    assert why_task("   ").contains("empty")
+    assert why_task("--help").contains("can't start with '-'")
+    assert why_task("x".repeat(MAX_TASK_BYTES + 1)).contains("too long")
+    assert why_task("a\0b").contains("NUL")
+}

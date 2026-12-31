@@ -1,0 +1,131 @@
+/// Background work for one agent: reading its terminal, measuring its files, running the check.
+/// Workers only send events; the main loop owns all state.
+namespace bloodsport
+
+/// Something that happened off the main loop.
+pub enum Event {
+    Output { slot: u64, bytes: std.bytes.Bytes },
+    /// The agent's terminal closed.
+    Closed { slot: u64 },
+    Measured { slot: u64, stat: DiffStat },
+    CheckStarted { slot: u64 },
+    Checked { slot: u64, stat: DiffStat, end: CheckEnd, left: str },
+    JobBroke { slot: u64, why: str },
+}
+
+/// A job for the worker. `known_tree` is the tree the last check already judged.
+pub struct JobOrder { pub job: Job, pub known_tree: str }
+
+/// Longest a check may run before it counts as failed.
+pub const CHECK_TIMEOUT_NS: u64 = 600_000_000_000
+/// How often blocked workers look up to see whether the race is over.
+priv const POLL_NS: u64 = 100_000_000
+/// Most output handed over in one event.
+priv const CHUNK_BYTES: u64 = 65_536
+
+/// Sends `ev` and wakes the main loop. Returns `false` once the race is over.
+priv fn post(events: std.sync.Channel<Event>, waker: terminal.Waker, move ev: Event) -> bool needs { terminal.TermWakeSys } {
+    let is_open = events.send(move ev).is_ok()
+    let _ = waker.wake()
+    is_open
+}
+
+/// Reads up to `CHUNK_BYTES` that are ready within `POLL_NS`. `.None` means nothing arrived.
+priv fn read_chunk(fd: i32) -> Option<std.bytes.Bytes> needs { std.os.Libc } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let wait_ns = POLL_NS
+    while bytes.len() < CHUNK_BYTES {
+        let got = std.sys.read_fd_within(fd, "agent", mut bytes, wait_ns, true) catch {
+            std.sys.IoError { kind, path } => {
+                if !(kind is .TimedOut | .WouldBlock) { fail std.sys.IoError { kind, path } }
+                return if bytes.is_empty() { .None } else { .Some(bytes) }
+            },
+        }
+        if got == 0 { break }
+        wait_ns = 0
+    }
+    .Some(bytes)
+}
+
+/// Forwards everything the agent prints until its terminal closes or the race ends.
+pub fn read_agent(slot: u64, fd: i32, events: std.sync.Channel<Event>, waker: terminal.Waker) needs { std.os.Libc, terminal.TermWakeSys } {
+    while !events.is_closed() {
+        let chunk = read_chunk(fd) catch {
+            std.sys.IoError { .. } => .Some(std.bytes.Bytes.new()),
+        }
+        let .Some(bytes) = move chunk else { continue }
+        if bytes.is_empty() {
+            let _ = post(events, waker, .Closed { slot })
+            return
+        }
+        if !post(events, waker, .Output { slot, bytes: move bytes }) { return }
+    }
+}
+
+/// Runs `command` in `dir` with its output saved to `log`, and stops it if the race ends.
+pub fn run_check(dir: str, command: str, log: str, timeout_ns: u64, is_over: || -> bool) -> CheckEnd needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args.push("-c")
+    cmd.args.push(command.clone())
+    cmd.cwd = dir.clone()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .File { path: log.clone() },
+        stderr: .MergeStdout,
+        own_group: true,
+        reset_sigpipe: true,
+    })?
+    let deadline = std.perf.now_ns() + timeout_ns
+    loop {
+        let exit = child.wait_within(POLL_NS) catch {
+            std.sys.IoError { kind, path } => {
+                child.abort()
+                fail std.sys.IoError { kind, path }
+            },
+        }
+        if exit is .Some(end) {
+            // Anything the check left running would keep changing the files.
+            child.abort()
+            return match end {
+                .Code { code } => if code == 0 { .Passed } else { .Failed { code: code.to_u32() } },
+                .Signal { number } => .Failed { code: 128 + number.to_u32() },
+                .Unknown => .Failed { code: 1 },
+            }
+        }
+        if is_over() || std.perf.now_ns() >= deadline {
+            child.abort()
+            return .TimedOut
+        }
+    }
+}
+
+/// Measures the files, then runs the check when there's something new to judge.
+priv fn do_check(slot: u64, path: str, base: str, check: Option<str>, known_tree: str, events: std.sync.Channel<Event>, waker: terminal.Waker) -> Event
+needs { std.sys.Process, std.sys.Fs, terminal.TermWakeSys } fails { GitError, std.sys.IoError } {
+    let stat = measure(path, base)?
+    let left = stat.tree.clone()
+    if stat.files == 0 { return .Checked { slot, stat, end: .NoChanges, left } }
+    if stat.tree == known_tree { return .Checked { slot, stat, end: .Unchanged, left } }
+    let .Some(command) = check else { return .Checked { slot, stat, end: .NoCheck, left } }
+    let _ = post(events, waker, .CheckStarted { slot })
+    let end = run_check(path, command, "$path.check.log", CHECK_TIMEOUT_NS, { => events.is_closed() })?
+    .Checked { slot, stat, end, left: write_tree(path)? }
+}
+
+/// Does one agent's jobs in order until `orders` closes.
+pub fn run_jobs(slot: u64, path: str, base: str, check: Option<str>, orders: std.sync.Channel<JobOrder>, events: std.sync.Channel<Event>, waker: terminal.Waker)
+needs { std.sys.Process, std.sys.Fs, terminal.TermWakeSys } {
+    loop {
+        let order = orders.recv() catch { std.sync.ChannelClosed {} => return }
+        let ev: Event = try {
+            match order.job {
+                .Measure => .Measured { slot, stat: measure(path, base)? },
+                .Check => do_check(slot, path, base, check, order.known_tree, events, waker)?,
+            }
+        } catch {
+            GitError { command, detail } => .JobBroke { slot, why: "git $command: $detail" },
+            std.sys.IoError { kind, path } => .JobBroke { slot, why: "$path: $kind" },
+        }
+        if !post(events, waker, move ev) { return }
+    }
+}

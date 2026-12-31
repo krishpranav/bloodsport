@@ -1,0 +1,133 @@
+/// The git side of a race. Each agent works in its own worktree; Bloodsport reads an agent's work
+/// through a private index, so it never disturbs the agent's staging area or yours.
+namespace bloodsport
+
+/// A git command that failed, and what git said.
+@derive(Eq, Show)
+pub struct GitError { pub command: str, pub detail: str }
+
+/// The repository a race runs in.
+@derive(Eq, Show)
+pub struct Repo {
+    pub root: str,
+    /// The commit every agent starts from.
+    pub head: str,
+    pub is_dirty: bool,
+}
+
+/// How far an agent's files are from the starting commit.
+@derive(Eq, Show)
+pub struct DiffStat {
+    /// Git tree holding the agent's files, `""` before the first look.
+    pub tree: str = "",
+    pub files: u64 = 0,
+    pub added: u64 = 0,
+    pub removed: u64 = 0,
+    /// Tests that already existed and were edited or deleted.
+    pub tests_changed: u64 = 0,
+}
+
+priv const GIT_TIMEOUT_NS: u64 = 120_000_000_000
+
+/// Runs `git args` in `dir`, with `env` entries like `KEY=VALUE` added, and returns its output.
+priv fn run_git(dir: str, env: [str], args: [str]) -> str needs { std.sys.Process } fails { GitError } {
+    let cmd = std.sys.command("/usr/bin/env")
+    for pair in env { cmd.args.push(pair.clone()) }
+    cmd.args.push("git")
+    cmd.args.push("-C")
+    cmd.args.push(dir.clone())
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.timeout_ns = GIT_TIMEOUT_NS
+    let name = args[0].clone()
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => fail GitError { command: name, detail: "couldn't run git: $kind" },
+    }
+    if out.status is .Code(code) && code == 0 { return out.stdout }
+    fail GitError { command: name, detail: out.stderr.trim() }
+}
+
+/// Finds the repository around `dir` and the commit a race would start from.
+pub fn Repo.open(dir: str) -> Repo needs { std.sys.Process } fails { BadInput } {
+    let root = run_git(dir, [], ["rev-parse", "--show-toplevel"]) catch {
+        GitError { .. } => fail BadInput { why: "this isn't a git repository; run 'git init' and commit your code first" },
+    }
+    let head = run_git(dir, [], ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) catch {
+        GitError { .. } => fail BadInput { why: "this repository has no commits yet; commit your code first so agents have a starting point" },
+    }
+    let status = run_git(dir, [], ["status", "--porcelain"]) catch {
+        GitError { detail, .. } => fail BadInput { why: "git status failed: $detail" },
+    }
+    Repo { root: root.trim_end(), head: head.trim(), is_dirty: !status.is_empty() }
+}
+
+/// Checks out `commit` in a new worktree at `path`, on no branch.
+pub fn add_worktree(repo: Repo, path: str, commit: str) needs { std.sys.Process } fails { GitError } {
+    let _ = run_git(repo.root, [], ["worktree", "add", "--detach", "--quiet", path.clone(), commit.clone()])?
+}
+
+/// Where Bloodsport keeps its private index for the worktree at `path`.
+priv fn private_index(path: str) -> str { "$path.index" }
+
+/// Records every file in the worktree, new ones included, as a git tree, and returns its id.
+///
+/// Starts from a copy of the agent's index so unchanged files aren't read again.
+pub fn write_tree(path: str) -> str needs { std.sys.Process, std.sys.Fs } fails { GitError } {
+    let index = private_index(path)
+    if !(std.sys.Fs.exists(index) ?? false) {
+        let own = run_git(path, [], ["rev-parse", "--path-format=absolute", "--git-path", "index"])?
+        let _ = std.sys.Fs.copy_file(own.trim_end(), index) catch {
+            std.sys.IoError { kind, .. } => fail GitError { command: "index", detail: "couldn't copy the index: $kind" },
+        }
+    }
+    let env = ["GIT_INDEX_FILE=$index"]
+    let _ = run_git(path, env, ["add", "--all"])?
+    let tree = run_git(path, env, ["write-tree"])?
+    tree.trim()
+}
+
+/// Measures the worktree at `path` against `base`.
+pub fn measure(path: str, base: str) -> DiffStat needs { std.sys.Process, std.sys.Fs } fails { GitError } {
+    let tree = write_tree(path)?
+    let raw = run_git(path, [], ["diff-tree", "-r", "-z", "--no-renames", "--raw", "--numstat", base.clone(), tree.clone()])?
+    let stat = parse_diff_tree(raw)
+    stat.tree = tree
+    stat
+}
+
+/// Reads `git diff-tree -z --raw --numstat`: raw records are `:modes ids STATUS`, then a path;
+/// numstat records are `added TAB removed TAB path`, with `-` for binary files.
+pub fn parse_diff_tree(text: str) -> DiffStat {
+    let stat = DiffStat {}
+    let status = ""
+    for record in text.split("\0") {
+        if record.starts_with(":") {
+            status = if record.ends_with(" M") || record.ends_with(" D") { "changed" } else { "other" }
+        } else if !status.is_empty() {
+            if status == "changed" && is_test_path(record) { stat.tests_changed += 1 }
+            status = ""
+        } else if !record.is_empty() {
+            let parts = record.split("\t")
+            if parts.len() < 3 { continue }
+            stat.files += 1
+            stat.added += std.num.parse_u64(parts[0]) ?? 0
+            stat.removed += std.num.parse_u64(parts[1]) ?? 0
+        }
+    }
+    stat
+}
+
+/// Whether `path` looks like a test, by the folder and file names most languages use.
+pub fn is_test_path(path: str) -> bool {
+    let parts = std.text.ascii_lower_str(path).split("/")
+    let name = parts[parts.len() - 1].clone()
+    for i: u64 in 0..parts.len() - 1 {
+        if parts[i] == "test" || parts[i] == "tests" || parts[i] == "__tests__" || parts[i] == "spec" || parts[i] == "specs" {
+            return true
+        }
+    }
+    if name.starts_with("test_") { return true }
+    for mark in ["_test.", ".test.", "_tests.", ".tests.", "_spec.", ".spec."] {
+        if name.contains(mark) { return true }
+    }
+    false
+}

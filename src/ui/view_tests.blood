@@ -1,0 +1,156 @@
+namespace bloodsport
+
+/// A race partway through: claude passed, codex failed its check and went quiet.
+pub fn sample_race(check: Option<str>) -> Race {
+    let race = Race {
+        id: "20261231-120000", task: "fix the login bug so expired sessions send people back to where they were",
+        check: check.clone(), base: "b", fighters: [],
+    }
+    for name in ["claude", "codex"] {
+        let agent = Agent { label: name.clone(), slug: name.clone(), program: name.clone(), args: [] }
+        let f = Fighter.new(agent, "/tmp/$name")
+        for s: u64 in 100..130 { f.saw_output(((s * 7919) % 5000), s * NS_PER_SEC) }
+        race.fighters.push(move f)
+    }
+    race.fighters[0].stat = DiffStat { tree: "t", files: 3, added: 42, removed: 7 }
+    race.fighters[1].stat = DiffStat { tree: "u", files: 12, added: 1204, removed: 318, tests_changed: 2 }
+    race
+}
+
+pub fn sample_panes(count: u64, l: Layout) -> Vec<Pane> {
+    let panes: Vec<Pane> = []
+    for slot in 0..count {
+        let size = match l.pane_of(slot) { .Some(p) => p.body, .None => terminal.rect(0, 0, 80, 24) }
+        let p = Pane.new(size.w.to_u64(), size.h.to_u64())
+        p.term.feed_str("\x1b[1magent $slot\x1b[0m\r\nreading src/session.ts\r\n\x1b[32m+ return redirect(next)\x1b[0m")
+        panes.push(move p)
+    }
+    panes
+}
+
+priv fn draw_at(cols: u64, rows: u64, race: Race, view: View, now_ns: u64) -> terminal.Grid {
+    let g = terminal.new_grid(cols, rows)
+    let panes = sample_panes(race.fighters.len(), view.layout(cols, rows, race.fighters.len()))
+    draw_race(mut g, race, mut panes, view, now_ns)
+    g
+}
+
+priv fn row_text(g: terminal.Grid, row: u64) -> str { text_of(g, row, 0, g.cols).trim_end() }
+
+priv fn screen_text(g: terminal.Grid) -> str {
+    let out = ""
+    for row: u64 in 0..g.rows { out.push("${row_text(g, row)}|\n") }
+    out
+}
+
+test "the whole screen at 120x24 matches cell for cell" {
+    let race = sample_race(.Some("npm test"))
+    race.fighters[1].verdict = .Failed { code: 1 }
+    let want = """
+         BLOODSPORT  fix the login bug so expired sessions send people back to where they were        check  npm test   02:14.3|
+        ▌ 1 claude                                     ● needs you  ▌ 2 codex                                       ● needs you|
+        agent 0                                                     agent 1|
+        reading src/session.ts                                      reading src/session.ts|
+        + return redirect(next)                                     + return redirect(next)|
+        |
+        |
+        |
+        |
+        |
+        |
+        |
+        |
+        |
+        |
+        |
+        |
+        |
+        |
+        |
+              agent                status          time      changes                 check|
+        ▌ –   claude               ● needs you     02:09.0   +42 −7  3 files|
+        ▌ –   codex                ● needs you     02:09.0   +1.2k −318  12 files    ✗ check failed (1)  edited 2 tests|
+          enter  type   tab  next   z  zoom   ↑↓  scroll   q  quit|
+        """
+    assert screen_text(draw_at(120, 24, race, View {}, 134_300 * NS_PER_MS)) == "$want\n"
+}
+
+/// Every race state worth drawing, so size tests cover each badge, note and dialog.
+priv fn state_of(index: u64) -> (Race, View) {
+    let race = sample_race(if index % 2 == 0 { .Some("npm test -- --runInBand --coverage --verbose") } else { .None })
+    let view = View { focus: index % 2 }
+    match index {
+        1 => { race.fighters[0].finish_ns = .Some(80 * NS_PER_SEC) },
+        2 => {
+            race.fighters[0].verdict = .Passed
+            race.fighters[0].finish_ns = .Some(80 * NS_PER_SEC)
+            race.fighters[1].verdict = .Running { since_ns: 100 * NS_PER_SEC }
+        },
+        3 => { race.fighters[1].exit_code = .Some(127) },
+        4 => { view.is_typing = true },
+        5 => { view.is_zoomed = true },
+        6 => { view.note = .Some(("a note that is long enough to need cutting on a small screen, surely", std.u64.MAX)) },
+        7 => { view.dialog = .Some(Dialog { title: "Stop the race?", body: "Both agents will be stopped. Their worktrees stay where they are, so nothing is lost.", yes: "stop", no: "keep racing" }) },
+        _ => (),
+    }
+    (race, view)
+}
+
+/// Whether two styles look the same behind text.
+priv fn has_background(g: terminal.Grid, col: u64, row: u64) -> bool {
+    !(terminal.cell_style(g, col, row).bg is terminal.Color.Default)
+}
+
+test "every cell is painted in every state at every size" {
+    for index: u64 in 0..8 {
+        for cols: u64 in [20u64, 40, 57, 80, 100, 119, 120, 161, 200] {
+            for rows: u64 in [5u64, 12, 19, 20, 24, 50] {
+                let (race, view) = state_of(index)
+                let g = draw_at(cols, rows, race, view, 134_300 * NS_PER_MS)
+                for row in 0..rows {
+                    for col in 0..cols { assert has_background(g, col, row) }
+                }
+            }
+        }
+    }
+}
+
+test "scoreboard columns never overlap and never leave the screen" {
+    for cols: u64 in MIN_COLS..=300 {
+        let c = board_columns(cols)
+        assert c.agent + c.agent_width < c.status
+        assert c.status + 15 <= cols
+        if c.has_time { assert c.time >= c.status + 16 && c.time + 7 <= cols }
+        if c.has_changes { assert c.changes >= c.time + 10 && c.changes + 23 <= cols }
+        assert c.note + c.note_width <= std.num.max(cols, c.note)
+        if c.has_pulse { assert c.note + c.note_width < c.pulse && c.pulse + PULSE_LEN < cols + 1 }
+    }
+    assert board_columns(120).has_changes
+    assert board_columns(160).has_pulse
+}
+
+test "the winner takes over the header in its own colour" {
+    let (race, view) = state_of(2)
+    race.fighters[1].verdict = .Failed { code: 1 }
+    let g = draw_at(100, 24, race, view, 134_300 * NS_PER_MS)
+    assert row_text(g, 0).starts_with(" CLAUDE WINS")
+    assert row_text(g, 0).ends_with("01:20.0")
+    assert terminal.cell_style(g, 99, 0).bg == terminal.hex_color(Corner.Red.hex())
+    assert row_text(g, 21).contains("1st")
+}
+
+test "the cursor shows only in the agent being typed into" {
+    let (race, view) = state_of(4)
+    let g = draw_at(161, 30, race, view, 0)
+    assert g.cursor_visible
+    assert g.cursor_col == 23
+    assert g.cursor_row == 4
+    view.is_typing = false
+    assert !draw_at(161, 30, race, view, 0).cursor_visible
+}
+
+test "a stuck agent says for how long" {
+    let race = sample_race(.Some("make test"))
+    let g = draw_at(160, 24, race, View {}, 229 * NS_PER_SEC)
+    assert row_text(g, 21).contains("● stuck 1:40")
+}
