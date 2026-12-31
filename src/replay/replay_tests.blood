@@ -113,7 +113,7 @@ priv fn decode_frame(json: std.json.Cursor, mut screen: Vec<str>, mut size: (u64
 
 /// The screen's text without the picture.
 priv fn words_of(g: terminal.Grid) -> str {
-    let lines: Vec<str> = [line.trim_end().clone() for line in screen_text(g).replace("▀", " ").replace("|\n", "\n").split("\n")]
+    let lines: Vec<str> = [line.trim_end().clone() for line in screen_text(g).replace("▄", " ").replace("|\n", "\n").split("\n")]
     std.text.join(lines, "|\n")
 }
 

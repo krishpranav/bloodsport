@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Measures Bloodsport through a real 200x50 terminal, in a throwaway repository with two quiet agents.
+"""Measures Bloodsport through a real 200x50 terminal, in a throwaway repository with two quiet agents:
+first in the ring, then with the agents' full terminals.
 
-Usage: scripts/speed.py PATH_TO_BLOODSPORT. Takes about 20 seconds. Close other programs first.
+Usage: scripts/speed.py PATH_TO_BLOODSPORT. Takes about 40 seconds. Close other programs first.
 """
 import fcntl
 import os
@@ -41,7 +42,7 @@ def start(program, repo, agent, data):
         os.chdir(repo)
         os.environ.update(TERM="xterm-256color", COLORTERM="truecolor", XDG_DATA_HOME=data)
         time.sleep(0.2)  # Lets the parent set the size first.
-        os.execv(program, [program, "speed", "--yes", "--agents", f"a={agent},b={agent}"])
+        os.execv(program, [program, "measure the speed", "--yes", "--agents", f"a={agent},b={agent}"])
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
     return pid, fd
 
@@ -84,6 +85,20 @@ def time_keys(fd, keys, wanted_of, after):
     return f"median {statistics.median(times):.1f} ms, worst {times[-1]:.1f} ms of {SAMPLES}"
 
 
+def measure_view(name, pid, fd):
+    cpu, _ = usage(pid)
+    read_until(fd, IDLE_SECONDS)
+    # `ps` is the referee here, so its own rounding of 10 ms is included.
+    cpu_after, memory = usage(pid)
+    print(f"{name + ', quiet agents:':<28}{100 * (cpu_after - cpu) / IDLE_SECONDS:.1f}% of a core, {memory / 1024:.0f} MB of memory")
+    print(f"{name + ', key to its result:':<28}{time_keys(fd, 'q', lambda _: 'Stop the race', b'n')}")
+    os.write(fd, b"\r")
+    read_until(fd, 0.5)
+    print(f"{name + ', letter to its echo:':<28}{time_keys(fd, TYPED, lambda key: key, None)}")
+    os.write(fd, b"\x1d")
+    read_until(fd, 0.2)
+
+
 def main():
     program = os.path.abspath(sys.argv[1])
     with tempfile.TemporaryDirectory() as folder:
@@ -91,25 +106,20 @@ def main():
         pid, fd = start(program, repo, agent, os.path.join(folder, "data"))
         if not read_until(fd, 10, b"agent-ready"):
             sys.exit("the race never started")
+        # Past the intro, which any key ends.
+        os.write(fd, b" ")
         read_until(fd, 2)
-        cpu, _ = usage(pid)
-        read_until(fd, IDLE_SECONDS)
-        # `ps` is the referee here, so its own rounding of 10 ms is included.
-        cpu_after, memory = usage(pid)
-        print(f"idle:                      {100 * (cpu_after - cpu) / IDLE_SECONDS:.1f}% of a core, {memory / 1024:.0f} MB of memory")
-        print(f"key to its result:         {time_keys(fd, 'q', lambda _: 'Stop the race', b'n')}")
-        os.write(fd, b"\r")
-        read_until(fd, 0.5)
-        print(f"typed letter and its echo: {time_keys(fd, TYPED, lambda key: key, None)}")
-        os.write(fd, b"\x1d")
-        read_until(fd, 0.2)
+        measure_view("ring", pid, fd)
+        os.write(fd, b"t")
+        read_until(fd, 1)
+        measure_view("terminals", pid, fd)
         os.write(fd, b"q")
         read_until(fd, 1, b"Stop the race")
         os.write(fd, b"y")
         read_until(fd, 5, b"No winner")
         read_until(fd, 1)
         os.waitpid(pid, 0)
-    print(f"program size:              {os.path.getsize(program) / 1e6:.1f} MB")
+    print(f"{'program size:':<28}{os.path.getsize(program) / 1e6:.1f} MB")
 
 
 main()

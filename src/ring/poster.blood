@@ -30,7 +30,10 @@ pub fn result_line(race: Race, fight: Fight, winner: u64) -> str {
 }
 
 /// Rays in the winner's colours, turning slowly around the middle.
-priv fn draw_glory(mut c: Canvas, leather: Ramp, t: f64) {
+priv fn draw_glory(mut c: Canvas, slot: u64, t: f64) {
+    let glory = Backdrop.Glory { slot, time: t }
+    if c.recall(glory) { return }
+    let leather = Corner.of_slot(slot).leather()
     let far = c.w.to_f64() * 0.75
     for y: i64 in 0..c.h {
         for x: i64 in 0..c.w {
@@ -41,6 +44,7 @@ priv fn draw_glory(mut c: Canvas, leather: Ramp, t: f64) {
             c.put(x, y, mix(color, 0x1A060C, strength((dx * dx + dy * dy) / (far * far))))
         }
     }
+    c.keep(glory)
 }
 
 /// `size` in the steps figures are drawn at.
@@ -71,13 +75,13 @@ priv fn draw_finish(mut c: Canvas, fight: Fight, winner: u64, t: f64) {
     if count > 1 { draw_burst(mut c, c.w / 2 + nearest(dir * size * (if count > 2 { 3.0 } else { 9.0 })), floor - nearest(43.0 * size), 8.0 * size, 0.1) }
 }
 
-/// Fills the screen with the poster for `winner`. `t` is in seconds.
-pub fn draw_poster(mut g: terminal.Grid, mut c: Canvas, race: Race, fight: Fight, winner: u64, t: f64) {
+/// Fills the screen with the poster for `winner`.
+pub fn draw_poster(mut g: terminal.Grid, mut c: Canvas, race: Race, fight: Fight, winner: u64, now_ns: u64) {
     let cols = g.cols
     let rows = g.rows
     c.fit(cols, rows * 2)
-    draw_glory(mut c, Corner.of_slot(winner).leather(), t)
-    draw_finish(mut c, fight, winner, t)
+    draw_glory(mut c, winner, seconds(step_of(now_ns)))
+    draw_finish(mut c, fight, winner, seconds(now_ns))
     c.shade(0, 0, c.w, TITLE_ROWS.to_i64() * 2, BOARD, 236)
     c.fill(0, c.h - WORDS_ROWS.to_i64() * 2, c.w, WORDS_ROWS.to_i64() * 2, BOARD)
     let title = "${fight.sides[winner].name} wins"

@@ -7,7 +7,7 @@ priv fn poster_at(cols: u64, rows: u64, labels: Vec<str>, winner: u64) -> termin
     b.race.fighters[winner].stat = DiffStat { tree: "t", files: 5, added: 142, removed: 42 }
     let g = terminal.new_grid(cols, rows)
     let c = Canvas.new(1, 1)
-    draw_poster(mut g, mut c, b.race, b.fight, winner, 0.0)
+    draw_poster(mut g, mut c, b.race, b.fight, winner, 0)
     g
 }
 

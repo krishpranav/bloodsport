@@ -1,0 +1,35 @@
+/// Backdrops are most of a picture and seldom change, so a canvas keeps the last one it painted.
+/// Crowds and rays move ten times a second; the fighters in front of them move on every frame.
+namespace bloodsport
+
+/// What a backdrop shows. Equal ones are the same picture.
+@derive(Copy, Eq, Show)
+pub enum Backdrop {
+    /// The building around the ring.
+    Hall { stage: Stage, mood: Mood, time: f64 },
+    /// The fighters' colours behind the face-off.
+    Rays { count: i64, band: i64, time: f64 },
+    /// The winner's colours on the poster.
+    Glory { slot: u64, time: f64 },
+}
+
+/// Time between two pictures of a backdrop that moves.
+priv const STEP_NS: u64 = 100_000_000
+
+/// When the backdrop shown at `now_ns` was due.
+pub fn step_of(now_ns: u64) -> u64 { now_ns - now_ns % STEP_NS }
+
+/// Paints `what` again if it was the last backdrop, and returns whether it was.
+pub fn Canvas.recall(mut c: Canvas, what: Backdrop) -> bool {
+    if c.kept != .Some(what) { return false }
+    c.px.clear()
+    c.px.append_copy(c.kept_px)
+    true
+}
+
+/// Remembers the picture as it is now as the backdrop `what`.
+pub fn Canvas.keep(mut c: Canvas, what: Backdrop) {
+    c.kept_px.clear()
+    c.kept_px.append_copy(c.px)
+    c.kept = .Some(what)
+}

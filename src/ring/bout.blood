@@ -32,8 +32,9 @@ priv fn living(seen: Seen, mode: Mode, slot: u64, t: f64) -> Pose {
 pub fn Fight.draw(f: Fight, mut c: Canvas, s: Stage, now_ns: u64, is_calm: bool) {
     let t = seconds(now_ns)
     let dark = f.dark_at(now_ns)
-    let cheer = if is_calm { 0.0 } else { f.cheer_at(now_ns) * (1.0 - dark) }
-    s.draw(mut c, Mood { light: 1.0 - 0.8 * dark, cheer }, if is_calm { 0.0 } else { t })
+    let step = step_of(now_ns)
+    let cheer = if is_calm { 0.0 } else { f.cheer_at(step) * (1.0 - f.dark_at(step)) }
+    s.draw(mut c, Mood { light: 1.0 - 0.8 * dark, cheer }, seconds(step))
     f.draw_spots(mut c, s, now_ns, dark, if is_calm { 0.0 } else { t })
     f.draw_words(mut c, s, now_ns, false)
     f.draw_referee(mut c, s, now_ns, t)

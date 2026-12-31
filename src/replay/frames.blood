@@ -8,8 +8,8 @@ priv struct ReplayCell { a: u64, b: u64, text: str }
 /// Colours in a replay keep six bits of red, green and blue. Nobody sees the difference, and light
 /// that hardly changes doesn't fill the file.
 priv const FINE_COLORS: u64 = 0xFFFC_FCFC_FFFC_FCFC
-/// The upper half of a cell, which with its background makes two square pixels.
-priv const HALF_BLOCK: u32 = 0x2580
+/// The lower half of a cell, which with its background makes two square pixels.
+priv const HALF_BLOCK: u32 = 0x2584
 priv const BLANK: u32 = 0x20
 /// Marks a piece of picture, where other pieces have the number of their style.
 priv const PICTURE: str = "-1"
@@ -105,8 +105,8 @@ priv fn put_digits(mut out: std.bytes.Bytes, id: u64) {
 priv fn put_picture(mut w: FrameWriter, mut out: std.bytes.Bytes, cells: [ReplayCell]) {
     out.push_str(",$PICTURE,\"")
     for c in cells {
-        let lower = terminal.unpack_bg_raw(c.b) & 0xFFFFFF
-        let upper = if is_plain_glyph(c, BLANK) { lower } else { terminal.unpack_fg_raw(c.b) & 0xFFFFFF }
+        let upper = terminal.unpack_bg_raw(c.b) & 0xFFFFFF
+        let lower = if is_plain_glyph(c, BLANK) { upper } else { terminal.unpack_fg_raw(c.b) & 0xFFFFFF }
         put_digits(mut out, color_id(mut w, upper))
         put_digits(mut out, color_id(mut w, lower))
     }

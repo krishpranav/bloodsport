@@ -52,11 +52,11 @@ pub fn seat_stage(w: i64, h: i64) -> Stage {
 }
 
 /// Paints the fighter at `slot` close up on its stool, facing its terminal.
-priv fn Fight.draw_seat(f: Fight, mut c: Canvas, slot: u64, is_asking: bool, now_ns: u64, is_calm: bool) {
+pub fn Fight.draw_seat(f: Fight, mut c: Canvas, slot: u64, is_asking: bool, now_ns: u64, is_calm: bool) {
     let t = if is_calm { 0.0 } else { seconds(now_ns) }
     let side = f.sides[slot]
     let s = seat_stage(c.w, c.h)
-    s.draw(mut c, Mood { light: 0.5, cheer: if is_calm { 0.0 } else { 0.1 } }, t)
+    s.draw(mut c, Mood { light: 0.5, cheer: if is_calm { 0.0 } else { 0.1 } }, seconds(step_of(now_ns)))
     s.spotlight(mut c, s.mid, 30.0, 0.3)
     let rig = Rig { time: t, ..s.rig(2.0, 0.0, true) }
     let pose = Stance.Sit.pose().alive(t * 0.6, 0.7)

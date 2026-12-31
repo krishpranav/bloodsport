@@ -42,7 +42,7 @@ priv fn draw_title_card(mut g: terminal.Grid, mut c: Canvas, race: Race, now_ns:
     let t = seconds(now_ns)
     let s = Stage.of(c.w, c.h)
     let lamps: u64 = if t < 0.45 { 0 } else if t < 0.65 { 1 } else if t < 0.85 { 2 } else { 3 }
-    s.draw(mut c, Mood { light: lamps.to_f64() * 0.3, cheer: lamps.to_f64() * 0.2, lamps }, t)
+    s.draw(mut c, Mood { light: lamps.to_f64() * 0.3, cheer: lamps.to_f64() * 0.2, lamps }, seconds(step_of(now_ns)))
     s.draw_front(mut c)
     let scale = std.num.max(big_scale("TONIGHT", c.w * 2 / 3, 6), 1)
     let top = c.h / 2 - scale * 7
@@ -77,7 +77,7 @@ priv fn draw_face_off(mut g: terminal.Grid, mut c: Canvas, fight: Fight, forms: 
     let letters = if scale == 0 { 2 } else { (LETTER_H * scale + 6) / 2 * 2 }
     let is_known = forms.any({ f => !f.pace.is_empty() })
     let band = c.h - letters - (if is_known { 8 } else if forms.is_empty() { 2 } else { 4 })
-    draw_rays(mut c, count, band, if is_calm { 0.0 } else { t })
+    draw_rays(mut c, count, band, if is_calm { 0.0 } else { seconds(step_of(since_ns)) })
     let size = nearest(std.f64.min(wide.to_f64() / 38.0, band.to_f64() / 33.0) * 4.0).to_f64() / 4.0
     let slide = (1.0 - ease(t / 0.45)) * wide.to_f64()
     for slot: i64 in 0..count {
@@ -116,6 +116,8 @@ priv fn write_forms(mut g: terminal.Grid, fight: Fight, forms: Vec<Form>, row: u
 
 /// Turning rays in each corner's colour, with a slanted edge between neighbours.
 priv fn draw_rays(mut c: Canvas, count: i64, band: i64, t: f64) {
+    let rays = Backdrop.Rays { count, band, time: t }
+    if c.recall(rays) { return }
     let wide = c.w / count
     for y: i64 in 0..band {
         let lean = nearest((band / 2 - y).to_f64() * 0.35)
@@ -131,4 +133,5 @@ priv fn draw_rays(mut c: Canvas, count: i64, band: i64, t: f64) {
             c.put(x, y, mix(color, 0x12060C, strength(0.55 * y.to_f64() / band.to_f64() + 0.1)))
         }
     }
+    c.keep(rays)
 }

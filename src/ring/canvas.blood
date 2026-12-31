@@ -3,7 +3,14 @@
 namespace bloodsport
 
 /// Pixels as `0xRRGGBB`, row by row.
-pub struct Canvas { pub w: i64, pub h: i64, pub px: Vec<u32> }
+pub struct Canvas {
+    pub w: i64,
+    pub h: i64,
+    pub px: Vec<u32>,
+    /// The last backdrop and its pixels; see `Backdrop`.
+    pub kept: Option<Backdrop> = .None,
+    pub kept_px: Vec<u32> = [],
+}
 
 /// Full strength for `mix`.
 pub const FULL: u32 = 256
@@ -119,8 +126,12 @@ pub fn ease(k: f64) -> f64 {
 
 /// Paints the canvas onto `g` from column `left` and row `top`, two pixels to a cell, moved by `(dx, dy)` with the edge
 /// pixels stretched to fill the gap.
+///
+/// The lower pixel is a lower half block and the upper one the cell's background, never the other way
+/// around: in many fonts blocks end below the top of the cell, and the background would show there as
+/// a stripe above every upper pixel.
 pub fn Canvas.show(c: Canvas, mut g: terminal.Grid, left: u64, top: u64, dx: i64, dy: i64) {
-    let half = terminal.pack_cell_a(0x2580, terminal.ATTR_NONE, 1)
+    let half = terminal.pack_cell_a(0x2584, terminal.ATTR_NONE, 1)
     let blank = terminal.pack_cell_a(0x20, terminal.ATTR_NONE, 1)
     let glyphs: Vec<u64> = Vec.filled(c.w.to_u64(), blank)
     let colors: Vec<u64> = Vec.filled(c.w.to_u64(), 0u64)
@@ -133,7 +144,7 @@ pub fn Canvas.show(c: Canvas, mut g: terminal.Grid, left: u64, top: u64, dx: i64
             let below = c.px[(lower + x).to_u64()]
             let i = col.to_u64()
             glyphs[i] = if above == below { blank } else { half }
-            colors[i] = terminal.pack_cell_b(terminal.hex_color(above), terminal.hex_color(below))
+            colors[i] = terminal.pack_cell_b(terminal.hex_color(below), terminal.hex_color(above))
         }
         let _ = terminal.put_lanes(mut g, top + row.to_u64(), left, glyphs, colors)
     }

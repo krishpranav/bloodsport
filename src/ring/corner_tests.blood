@@ -28,7 +28,7 @@ test "the corner shows the agent's own words beside the picture" {
     assert text_of(g, 2, 0, 79).contains("2 codex") && text_of(g, 3, 0, 79).contains("agent 1")
     assert text_of(g, 44, 0, 160).contains("answer") && text_of(g, 44, 0, 160).contains("back to the fight")
     // The picture reaches the right edge and starts right after the terminal.
-    assert text_of(g, 20, 79, 160).contains("▀")
+    assert text_of(g, 20, 79, 160).contains("▄")
     for y: u64 in 0..45 { for x: u64 in 0..160 { assert terminal.cell_style(g, x, y).bg != terminal.default_style().bg } }
 }
 

@@ -54,16 +54,23 @@ pub fn Rig.draw(r: Rig, mut c: Canvas, p: Part, inside: |f64, f64| -> bool) {
     let w = floor_of(p.right * r.scale) + 4 - x0
     let h = floor_of(p.bottom * r.scale) + 4 - y0
     let mask: Vec<bool> = Vec.filled((w * h).to_u64(), false)
+    // The first and last filled column of each row. Most of the box around a slanted arm is empty.
+    let spans: Vec<(i64, i64)> = Vec.filled(h.to_u64(), (w, -1))
     for y in 1..h - 1 {
+        let v = ((y0 + y).to_f64() + 0.5) / r.scale
+        let (first, last) = (w, -1i64)
         for x in 1..w - 1 {
-            let u = ((x0 + x).to_f64() + 0.5) / r.scale
-            let v = ((y0 + y).to_f64() + 0.5) / r.scale
-            if inside(u, v) { mask[(y * w + x).to_u64()] = true }
+            if !inside(((x0 + x).to_f64() + 0.5) / r.scale, v) { continue }
+            mask[(y * w + x).to_u64()] = true
+            first = std.num.min(first, x)
+            last = x
         }
+        spans[y.to_u64()] = (first, last)
     }
     let rim = std.num.max(nearest(r.scale), 1)
     for y in 0..h {
-        for x in 0..w {
+        let (from, to) = reach_of(spans, y)
+        for x in from..=to {
             if is_in(mask, w, h, x, y) {
                 let color = if !is_in(mask, w, h, x, y - rim) {
                     p.ramp.light
@@ -78,6 +85,20 @@ pub fn Rig.draw(r: Rig, mut c: Canvas, p: Part, inside: |f64, f64| -> bool) {
             }
         }
     }
+}
+
+/// The columns of row `y` that hold something or touch the row above or below.
+priv fn reach_of(spans: Vec<(i64, i64)>, y: i64) -> (i64, i64) {
+    let (from, to) = spans[y.to_u64()]
+    from -= 1
+    to += 1
+    for near in [y - 1, y + 1] {
+        if near < 0 || near >= spans.len().to_i64() { continue }
+        let (first, last) = spans[near.to_u64()]
+        from = std.num.min(from, first)
+        to = std.num.max(to, last)
+    }
+    (from, to)
 }
 
 @inline

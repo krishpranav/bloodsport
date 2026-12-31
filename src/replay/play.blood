@@ -132,7 +132,7 @@ priv fn draw_frame(mut a: Arena, mut g: terminal.Grid, plan: Schedule, look: Loo
     a.show_ns = .Some(show_ns)
     if plan.poster is .Some(from) && i >= from && a.ring.fight.champion is .Some(winner) {
         terminal.hide_cursor(mut g)
-        draw_poster(mut g, mut a.ring.canvas, a.race, a.ring.fight, winner, show_ns.to_f64() / NS_PER_SEC.to_f64())
+        draw_poster(mut g, mut a.ring.canvas, a.race, a.ring.fight, winner, show_ns)
     } else {
         a.draw(mut g, plan.times[i])
     }

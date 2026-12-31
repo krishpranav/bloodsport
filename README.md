@@ -107,13 +107,14 @@ Got a few races behind you? Add them to the [leaderboard](docs/LEADERBOARD.md).
 
 Measured on an Apple M2 Pro in a 200x50 terminal with two agents:
 
-| | |
-|---|---|
-| Typing a letter to an agent and seeing it | 2.3 ms, 2.5 ms at worst |
-| Pressing a key such as `q` and seeing the result | 0.4 ms, 1.7 ms at worst |
-| Drawing a frame after both agents filled their screens | 0.08 ms |
-| Waiting on quiet agents | 0.4% of one core, 5 MB of memory |
-| Program size | 2.9 MB |
+| | In the ring | With the full terminals |
+|---|---|---|
+| Typing a letter to an agent and seeing it | 2.6 ms, 5.4 ms at worst | 2.3 ms, 2.9 ms at worst |
+| Pressing a key such as `q` and seeing the result | 0.9 ms, 2.4 ms at worst | 0.4 ms, 2.6 ms at worst |
+| Waiting on quiet agents | 2.7% of one core | 0.4% of one core |
+
+The ring moves 30 times a second and takes 0.12 ms to paint. In a very large window
+(240x67) a fight takes 4.6% of one core. The program is 3.2 MB and uses 6 MB of memory.
 
 These are medians without your terminal's own drawing time. Repeat them with
 `scripts/speed.py build/bloodsport` and `blood bench`.

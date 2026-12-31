@@ -117,7 +117,8 @@ Measured on an Apple M2 Pro and published with the commands to repeat them.
 |---|---|
 | Drawing one 200x50 frame | under 1 ms |
 | Key press to agent | under 5 ms |
-| CPU while agents are idle | under 1% |
+| CPU while agents are idle, full terminals | under 1% |
+| CPU while the ring is showing | under 5% |
 | Binary size | under 5 MB |
 
 ## Risks

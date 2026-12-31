@@ -77,3 +77,35 @@ priv fn prompt_columns(is_left: bool) -> Vec<i64> {
 test "Codex's prompt reads left to right whichever way it looks" {
     assert prompt_columns(true) == prompt_columns(false) && prompt_columns(true) == [0, 0, 1, 4, 5, 6, 7]
 }
+
+test "a canvas that is used again shows the same picture as a new one" {
+    let f = whole_fight()
+    let used = Canvas.new(160, 76)
+    for step: u64 in 0..240 {
+        let at = 4000 + step * 95
+        // Another size in between, and another view, must not leave anything behind.
+        if step % 50 == 49 { used.fit(120, 60) } else { used.fit(160, 76) }
+        let is_calm = step % 40 > 30
+        if step % 17 == 16 { f.draw_seat(mut used, 1, true, ms(at), is_calm) }
+        let (w, h) = (used.w, used.h)
+        f.draw(mut used, Stage.of(w, h), ms(at), is_calm)
+        assert used.px == painted(f, w.to_u64(), h.to_u64(), at, is_calm).px
+    }
+}
+
+test "the crowd moves ten times a second, and the fighters on every frame" {
+    let f = whole_fight()
+    let c = Canvas.new(300, 140)
+    let halls = 0u64
+    let last: Option<Backdrop> = .None
+    let pictures: Vec<Vec<u32>> = []
+    for frame: u64 in 0..30 {
+        f.draw(mut c, Stage.of(300, 140), ms(12_000 + frame * 33), false)
+        if c.kept != last { halls += 1; last = c.kept }
+        pictures.push(c.px.clone())
+    }
+    assert halls == 10
+    let changed = 0u64
+    for i: u64 in 1..pictures.len() { if pictures[i] != pictures[i - 1] { changed += 1 } }
+    assert changed >= halls
+}

@@ -42,6 +42,8 @@ priv const WARM: u32 = 0xFFE6BD
 
 /// Draws everything behind and under the fighters.
 pub fn Stage.draw(s: Stage, mut c: Canvas, mood: Mood, time: f64) {
+    let hall = Backdrop.Hall { stage: s, mood, time: if mood.cheer > 0.0 { time } else { 0.0 } }
+    if c.recall(hall) { return }
     for y: i64 in 0..s.h { c.fill(0, y, s.w, 1, mix(0x1B0D18, 0x3A1626, strength(y.to_f64() / (s.h.to_f64() * 0.8)))) }
     s.draw_crowd(mut c, mood, time)
     s.draw_beams(mut c, mood)
@@ -50,6 +52,7 @@ pub fn Stage.draw(s: Stage, mut c: Canvas, mood: Mood, time: f64) {
     s.draw_post(mut c, s.back_left(), s.back_top(), 26.0, Corner.Amber.leather())
     s.draw_post(mut c, s.back_right(), s.back_top(), 26.0, Corner.Violet.leather())
     if mood.light < 1.0 { s.dim(mut c, mood.light) }
+    c.keep(hall)
 }
 
 /// Draws what stands in front of the fighters: the two near corners and the ring's edge.
