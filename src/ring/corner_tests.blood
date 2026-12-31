@@ -24,7 +24,7 @@ test "the corner shows the agent's own words beside the picture" {
     let g = terminal.new_grid(160, 45)
     let panes = sample_panes(2, View {}.layout(160, 45, 2))
     let ring = Ring.new(race)
-    draw_ring(mut g, race, mut panes, view, mut ring, 134_300 * NS_PER_MS)
+    draw_ring(mut g, race, mut panes, view, mut ring, Beat.live(134_300 * NS_PER_MS))
     assert text_of(g, 2, 0, 79).contains("2 codex") && text_of(g, 3, 0, 79).contains("agent 1")
     assert text_of(g, 44, 0, 160).contains("answer") && text_of(g, 44, 0, 160).contains("back to the fight")
     // The picture reaches the right edge and starts right after the terminal.

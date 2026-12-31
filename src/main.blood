@@ -22,7 +22,7 @@ needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, 
             .Demo { terminals, calm } => demo_command(Staging { is_plain: terminals, is_calm: calm })?,
             .DemoAgent { name, task } => play_demo_agent(name, task)?,
             .Stats { json } => stats_command(json)?,
-            .Replay { out, race } => replay_command(race, out)?,
+            .Replay { out, terminals, race } => replay_command(race, out, if terminals { .Terminals } else { .Show })?,
             .Clean { yes } => clean_command(yes)?,
         }
     } catch {

@@ -10,7 +10,7 @@ pub fn bout_of(labels: Vec<str>, check: Option<str>) -> Bout {
 }
 
 /// Lets the director look at the race.
-pub fn Bout.tick(mut b: Bout, now_ns: u64) { b.fight.follow(b.race, now_ns) }
+pub fn Bout.tick(mut b: Bout, now_ns: u64) { b.fight.follow(b.race, Beat.live(now_ns)) }
 
 /// `slot` prints something every tenth of a second from `from` to `to`, in milliseconds.
 pub fn Bout.work(mut b: Bout, slot: u64, from: u64, to: u64) {
@@ -119,6 +119,13 @@ test "winning while the rival is down says winner, not knockout" {
     b.check(0, 5000, 2000, .Failed { code: 1 })
     b.check(1, 12_000, 2000, .Passed)
     assert b.fight.has(.Winner) && !b.fight.has(.Knockout) && b.stance(1, 17_000) == .Win
+}
+
+test "nobody is said to land a punch while on the floor" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.check(1, 5000, 2000, .Passed)
+    b.change(0, 9000, 2, 30, 0)
+    assert said(b.fight, 14_000).starts_with("Codex wins in")
 }
 
 test "with nobody to hit, a fighter boxes the air" {

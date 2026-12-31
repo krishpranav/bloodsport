@@ -1,7 +1,24 @@
-/// Turns drawn screens into the replay file's frames: only the cells that changed, as styled text.
+/// Turns drawn screens into the replay file's frames: only the cells that changed, as styled text or
+/// as picture cells of two colours each.
 namespace bloodsport
 
-priv struct ReplayCell { text: str, style: u64, width: u8 }
+/// A cell as the screen packs it, with its text when that is more than one character.
+priv struct ReplayCell { a: u64, b: u64, text: str }
+
+/// Colours in a replay keep six bits of red, green and blue. Nobody sees the difference, and light
+/// that hardly changes doesn't fill the file.
+priv const FINE_COLORS: u64 = 0xFFFC_FCFC_FFFC_FCFC
+/// The upper half of a cell, which with its background makes two square pixels.
+priv const HALF_BLOCK: u32 = 0x2580
+priv const BLANK: u32 = 0x20
+/// Marks a piece of picture, where other pieces have the number of their style.
+priv const PICTURE: str = "-1"
+/// Picture colours are written as two digits in base 90, from the characters that JSON and HTML
+/// leave alone: `#` to `~` without `<` and `\`.
+priv const DIGITS: u64 = 90
+priv const MAX_COLORS: u64 = DIGITS * DIGITS
+/// Unchanged cells worth writing again rather than starting another piece of the row.
+priv const GAP_CELLS: u64 = 3
 
 /// Builds a replay's frame list. JSON is written directly, because it is most of the file.
 pub struct FrameWriter {
@@ -9,29 +26,92 @@ pub struct FrameWriter {
     cols: u64,
     rows: u64,
     styles: Map<terminal.Style, u64>,
+    /// Colours of the picture, by number, and the number of each.
+    colors: Vec<u32>,
+    color_ids: Map<u32, u64>,
     /// `[ms,[row,col,style,text,...],...]`, comma separated.
     pub json: std.bytes.Bytes,
     pub count: u64,
 }
 
 pub fn FrameWriter.new() -> FrameWriter {
-    FrameWriter { cells: [], cols: 0, rows: 0, styles: Map.new(), json: std.bytes.Bytes.new(), count: 0 }
+    FrameWriter { cells: [], cols: 0, rows: 0, styles: Map.new(), colors: [], color_ids: Map.new(), json: std.bytes.Bytes.new(), count: 0 }
 }
 
-priv fn style_id(mut w: FrameWriter, s: terminal.Style) -> u64 {
+/// The colour `raw` with the bits that are kept, spread over the whole range again.
+priv fn fine_of(raw: u32) -> u32 { (raw & 0xFCFCFC) | ((raw >> 6) & 0x030303) }
+
+priv fn style_id(mut w: FrameWriter, c: ReplayCell) -> u64 {
+    let s = terminal.unpack_style(c.a, c.b)
     if (try w.styles.get(s)) is .Ok(id) { return id }
     let id = w.styles.len()
     let _ = w.styles.insert(s, id)
     id
 }
 
-priv fn cell_at(mut w: FrameWriter, g: terminal.Grid, col: u64, row: u64) -> ReplayCell {
-    let width = terminal.cell_width(g, col, row)
-    let text = terminal.cell_text(g, col, row)
-    ReplayCell { text: if width > 0 && text.is_empty() { " " } else { text }, style: style_id(mut w, terminal.cell_style(g, col, row)), width }
+/// How far apart two colours are.
+priv fn distance(a: u32, b: u32) -> u64 {
+    let total = 0u64
+    for shift in [0u32, 8, 16] {
+        let x = ((a >> shift) & 255).to_i64()
+        let y = ((b >> shift) & 255).to_i64()
+        total += ((x - y) * (x - y)).to_u64()
+    }
+    total
 }
 
-priv fn is_same(a: ReplayCell, b: ReplayCell) -> bool { a.style == b.style && a.width == b.width && a.text == b.text }
+/// The number of a picture colour. Once every number is taken, the closest colour does.
+priv fn color_id(mut w: FrameWriter, raw: u32) -> u64 {
+    let color = fine_of(raw)
+    if (try w.color_ids.get(color)) is .Ok(id) { return id }
+    let id = w.colors.len()
+    if id < MAX_COLORS {
+        w.colors.push(color)
+    } else {
+        id = 0
+        for i: u64 in 1..w.colors.len() { if distance(w.colors[i], color) < distance(w.colors[id], color) { id = i } }
+    }
+    let _ = w.color_ids.insert(color, id)
+    id
+}
+
+priv fn cell_at(g: terminal.Grid, i: u64) -> ReplayCell {
+    let a = g.next_a.get(i)
+    let is_long = terminal.is_pooled_glyph(terminal.unpack_glyph(a))
+    ReplayCell { a, b: g.next_b.get(i) & FINE_COLORS, text: if is_long { terminal.cell_text(g, i % g.cols, i / g.cols) } else { "" } }
+}
+
+priv fn is_same(a: ReplayCell, b: ReplayCell) -> bool { a.a == b.a && a.b == b.b && a.text == b.text }
+
+priv fn ReplayCell.width(c: ReplayCell) -> u8 { terminal.unpack_width(c.a) }
+
+/// What the cell shows; nothing for the second half of a wide character.
+priv fn ReplayCell.shown(c: ReplayCell) -> str {
+    if c.width() == 0 { "" } else if !c.text.is_empty() { c.text.clone() } else { std.text.from_scalar(terminal.unpack_glyph(c.a)) }
+}
+
+priv fn is_plain_glyph(c: ReplayCell, glyph: u32) -> bool { terminal.unpack_glyph(c.a) == glyph && terminal.unpack_attr(c.a).bits == 0 && c.width() == 1 }
+
+priv fn put_digits(mut out: std.bytes.Bytes, id: u64) {
+    for d in [id / DIGITS, id % DIGITS] {
+        let code = d + 0x23
+        if code >= 0x3C { code += 1 }
+        if code >= 0x5C { code += 1 }
+        out.push_byte(code.to_u8())
+    }
+}
+
+/// Writes picture cells as four digits each: the upper colour, then the lower one.
+priv fn put_picture(mut w: FrameWriter, mut out: std.bytes.Bytes, cells: [ReplayCell]) {
+    out.push_str(",$PICTURE,\"")
+    for c in cells {
+        let lower = terminal.unpack_bg_raw(c.b) & 0xFFFFFF
+        let upper = if is_plain_glyph(c, BLANK) { lower } else { terminal.unpack_fg_raw(c.b) & 0xFFFFFF }
+        put_digits(mut out, color_id(mut w, upper))
+        put_digits(mut out, color_id(mut w, lower))
+    }
+    out.push_str("\"")
+}
 
 priv fn is_one_char(s: str) -> bool {
     let count = 0u64
@@ -41,43 +121,56 @@ priv fn is_one_char(s: str) -> bool {
 
 /// Writes one run of cells in the same style. Plain text is a string; a run with wide or combined
 /// characters is a list with one entry per cell, `""` for the second half of a wide one.
-priv fn put_run(mut out: std.bytes.Bytes, cells: [ReplayCell], style: u64) {
+priv fn put_run(mut w: FrameWriter, mut out: std.bytes.Bytes, cells: [ReplayCell]) {
     let is_plain = true
-    let text = ""
-    let list: Vec<str> = []
-    for c in cells {
-        is_plain = is_plain && c.width == 1 && is_one_char(c.text)
-        text.push(c.text)
-        list.push(if c.width == 0 { "" } else { c.text.clone() })
-    }
-    out.push_str(",$style,")
-    out.push_str(if is_plain { std.json.encode(text) } else { std.json.encode(list) })
+    let list: Vec<str> = [c.shown() for c in cells]
+    for i: u64 in 0..cells.len() { is_plain = is_plain && cells[i].width() == 1 && is_one_char(list[i]) }
+    out.push_str(",${style_id(mut w, cells[0])},")
+    out.push_str(if is_plain { std.json.encode(std.text.join(list, "")) } else { std.json.encode(list) })
 }
 
-/// Writes the changed part of one row and remembers it. Returns whether anything changed.
-priv fn put_row(mut w: FrameWriter, g: terminal.Grid, row: u64, mut out: std.bytes.Bytes) -> bool {
-    let fresh: Vec<ReplayCell> = []
-    for col in 0..w.cols { fresh.push(cell_at(mut w, g, col, row)) }
-    let base = row * w.cols
-    let from = 0u64
-    while from < w.cols && is_same(fresh[from], w.cells[base + from]) { from += 1 }
-    if from == w.cols { return false }
-    let to = w.cols
-    while to > from && is_same(fresh[to - 1], w.cells[base + to - 1]) { to -= 1 }
-    // Never start on the second half of a wide character, nor stop before it.
-    while from > 0 && fresh[from].width == 0 { from -= 1 }
-    while to < w.cols && fresh[to].width == 0 { to += 1 }
-    out.push_str(",[$row,$from")
-    let start = from
-    while start < to {
+/// Writes one piece of a row: cells next to each other, in runs of picture or of one style.
+priv fn put_piece(mut w: FrameWriter, mut out: std.bytes.Bytes, row: u64, col: u64, cells: [ReplayCell]) {
+    out.push_str(",[$row,$col")
+    let start = 0u64
+    while start < cells.len() {
         let end = start + 1
-        while end < to && fresh[end].style == fresh[start].style { end += 1 }
-        put_run(mut out, fresh[start..end], fresh[start].style)
+        if is_plain_glyph(cells[start], HALF_BLOCK) {
+            while end < cells.len() && (is_plain_glyph(cells[end], HALF_BLOCK) || is_plain_glyph(cells[end], BLANK)) { end += 1 }
+            put_picture(mut w, mut out, cells[start..end])
+        } else {
+            while end < cells.len() && cells[end].b == cells[start].b && terminal.unpack_attr(cells[end].a).bits == terminal.unpack_attr(cells[start].a).bits && !is_plain_glyph(cells[end], HALF_BLOCK) { end += 1 }
+            put_run(mut w, mut out, cells[start..end])
+        }
         start = end
     }
     out.push_str("]")
-    for col in from..to { w.cells[base + col] = std.mem.replace(mut fresh[col], ReplayCell { text: "", style: 0, width: 0 }) }
-    true
+}
+
+/// Writes the changed parts of one row and remembers them. Returns whether anything changed.
+priv fn put_row(mut w: FrameWriter, g: terminal.Grid, row: u64, mut out: std.bytes.Bytes) -> bool {
+    let base = row * w.cols
+    let fresh: Vec<ReplayCell> = [cell_at(g, base + col) for col: u64 in 0..w.cols]
+    let is_changed = false
+    let col = 0u64
+    while col < w.cols {
+        if is_same(fresh[col], w.cells[base + col]) { col += 1; continue }
+        let from = col
+        let to = col + 1
+        // The piece goes on until enough cells in a row stayed the same.
+        while col < w.cols && col < to + GAP_CELLS {
+            if !is_same(fresh[col], w.cells[base + col]) { to = col + 1 }
+            col += 1
+        }
+        // Never start on the second half of a wide character, nor stop before it.
+        while from > 0 && fresh[from].width() == 0 { from -= 1 }
+        while to < w.cols && fresh[to].width() == 0 { to += 1 }
+        put_piece(mut w, mut out, row, from, fresh[from..to])
+        col = std.num.max(col, to)
+        is_changed = true
+    }
+    if is_changed { for i: u64 in 0..w.cols { w.cells[base + i] = std.mem.replace(mut fresh[i], ReplayCell { a: 0, b: 0, text: "" }) } }
+    is_changed
 }
 
 /// Adds the screen `g`, shown from `at_ms` on. A new size starts from a blank screen, written as
@@ -89,11 +182,10 @@ pub fn FrameWriter.add(mut w: FrameWriter, g: terminal.Grid, at_ms: u64) {
     if is_changed {
         w.cols = g.cols
         w.rows = g.rows
-        w.cells = []
-        for _ in 0..g.cols * g.rows { w.cells.push(ReplayCell { text: "", style: std.u64.MAX, width: 1 }) }
+        w.cells = [ReplayCell { a: std.u64.MAX, b: 0, text: "" } for _ in 0..g.cols * g.rows]
         out.push_str(",${g.cols},${g.rows}")
     }
-    for row in 0..w.rows { is_changed = put_row(mut w, g, row, mut out) || is_changed }
+    for row: u64 in 0..w.rows { is_changed = put_row(mut w, g, row, mut out) || is_changed }
     if !is_changed { return }
     out.push_str("]")
     if w.count > 0 { w.json.push_str(",\n") }
@@ -101,19 +193,20 @@ pub fn FrameWriter.add(mut w: FrameWriter, g: terminal.Grid, at_ms: u64) {
     w.count += 1
 }
 
+/// `rgb` as `#rrggbb`.
+priv fn hex_text(rgb: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for shift in [20u32, 16, 12, 8, 4, 0] {
+        let d = ((rgb >> shift) & 15).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
 priv fn hex_of(c: terminal.Color) -> str {
     match c {
-        .Rgb { r, g, b } => {
-            let digits = "0123456789abcdef"
-            let out = "#"
-            for v in [r, g, b] {
-                let hi = (v / 16).to_u64()
-                let lo = (v % 16).to_u64()
-                out.push(digits[hi..hi + 1])
-                out.push(digits[lo..lo + 1])
-            }
-            out
-        },
+        .Rgb { r, g, b } => hex_text(fine_of((r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32())),
         _ => "",
     }
 }
@@ -124,3 +217,6 @@ pub fn FrameWriter.styles_json(w: FrameWriter) -> str {
     for s in w.styles.keys() { parts.push("[\"${hex_of(s.fg)}\",\"${hex_of(s.bg)}\",${s.attr.bits}]") }
     "[${std.text.join(parts, ",")}]"
 }
+
+/// The picture's colours as one string of six hexadecimal digits each, by number.
+pub fn FrameWriter.colors_json(w: FrameWriter) -> str { "\"${std.text.join([hex_text(c)[1..7].clone() for c in w.colors], "")}\"" }

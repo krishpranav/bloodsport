@@ -104,7 +104,7 @@ the winning check is the knockout.
 - [x] Live screen: the ring is the default view, and one key shows the full terminals
 - [x] Corner: answer an agent on its stool, and send a failed check's output back to it
 - [x] More agents: Antigravity, Copilot, Kimi and Cursor
-- [ ] Replays, poster, demo and README show the ring
+- [x] Replays, poster, demo and README show the ring
 - [ ] Checked in real terminals, on macOS and Linux, and measured
 
 Done when: someone who has never seen Bloodsport can tell who is ahead without reading a word.

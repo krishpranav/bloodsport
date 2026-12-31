@@ -40,6 +40,10 @@ pub struct Arena {
     pub kept: Option<u64> = .None,
     pub is_over: bool = false,
     pub ring: Ring,
+    /// Whether someone was typing when the race was recorded.
+    pub is_typed: bool = false,
+    /// Where the show's clock stands when that isn't the race's time, as in a replay.
+    pub show_ns: Option<u64> = .None,
 }
 
 /// An arena for `race` on a `cols` by `rows` screen, with one empty terminal per agent.
@@ -113,7 +117,13 @@ pub fn Arena.take_seat(mut a: Arena, seat: Seat, now_ns: u64) {
     a.rows = seat.rows
     a.view.focus = std.num.min(seat.focus, a.panes.len() - 1)
     a.view.is_zoomed = seat.is_zoomed
-    a.view.is_typing = seat.is_typing
+    let is_new = seat.is_typing && !a.is_typed
+    a.is_typed = seat.is_typing
+    if a.view.is_show {
+        if is_new { a.ring.visit_typing(a.view.focus, a.beat(now_ns).show_ns) }
+    } else {
+        a.view.is_typing = seat.is_typing
+    }
     for slot: u64 in 0..std.num.min(a.panes.len(), seat.sizes.len()) {
         let (w, h) = seat.sizes[slot]
         if w == 0 || h == 0 || (w == a.panes[slot].term.cols() && h == a.panes[slot].term.rows()) { continue }
@@ -403,12 +413,25 @@ pub fn Arena.on_mouse(mut a: Arena, kind: u8, button: u8, mods: u8, col: u64, ro
     }
 }
 
+/// Sets a replay up as a show: always the ring, from the intro on, without anything only a player needs.
+pub fn Arena.open_show(mut a: Arena) {
+    a.view.is_ring = true
+    a.view.can_ring = true
+    a.view.is_show = true
+    a.ring.fight.is_show = true
+    a.ring.open_with_intro()
+}
+
+/// Both clocks of the show when the race's is at `now_ns`.
+priv fn Arena.beat(a: Arena, now_ns: u64) -> Beat { Beat { race_ns: now_ns, show_ns: a.show_ns ?? now_ns } }
+
 /// Brings the fight up to date. In the ring, the winner gets the focus, so the keys on the result
 /// card are about the winner's work.
 priv fn follow_race(mut a: Arena, now_ns: u64) {
-    a.ring.fight.follow(a.race, now_ns)
-    a.view.visit = a.ring.corner_visit(now_ns)
-    if a.ring.is_crowned || !a.ring.fight.is_won(now_ns) { return }
+    let beat = a.beat(now_ns)
+    a.ring.fight.follow(a.race, beat)
+    a.view.visit = a.ring.corner_visit(beat.show_ns)
+    if a.ring.is_crowned || !a.ring.fight.is_won(beat.show_ns) { return }
     a.ring.is_crowned = true
     if a.shows_ring() && a.ring.fight.champion is .Some(slot) { set_focus(mut a, slot, now_ns) }
 }
@@ -419,6 +442,6 @@ pub fn Arena.draw(mut a: Arena, mut g: terminal.Grid, now_ns: u64) {
     if a.view.scene(g.cols, g.rows, a.panes.len()) is .Terminals {
         draw_race(mut g, a.race, mut a.panes, a.view, now_ns)
     } else {
-        draw_ring(mut g, a.race, mut a.panes, a.view, mut a.ring, now_ns)
+        draw_ring(mut g, a.race, mut a.panes, a.view, mut a.ring, a.beat(now_ns))
     }
 }

@@ -40,6 +40,8 @@ pub enum Cli {
     Replay {
         @cli.Command(short: "o", value_name: "FILE", last_wins: true, help: "Where to write it (default: the race's own folder)")
         out: Option<str>,
+        @cli.Command(help: "Show the agents' terminals as they were instead of the fight")
+        terminals: bool,
         @cli.Command(positional: true, value_name: "RACE", help: "Which race, like 20261231-143055 (default: the newest)")
         race: Option<str>,
     },

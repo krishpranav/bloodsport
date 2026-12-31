@@ -3,17 +3,27 @@
 Make your coding agents fight over the same task. Watch the race live, keep the
 winner's code.
 
-![Two agents side by side in a terminal. One finishes first but fails the check; the other passes and wins.](docs/demo.gif)
+![A pixel-art boxing match in a terminal. Jab swings first, misses and goes down. Hook passes the check and wins by knockout.](docs/demo.gif)
 
-*The built-in demo: two scripted agents, a real repository and a real check.*
+*The built-in demo, `bloodsport demo`: two scripted agents, a real repository and a real check.*
 
 ```sh
 bloodsport "fix the login bug" --agents claude,codex --check "npm test"
 ```
 
 Each agent gets its own git worktree and its own live terminal, and the race is
-shown as a boxing match: changed files are punches, a failed check is a knockdown.
-The first one to pass your check wins. You read the diff and decide whether to keep it.
+shown as a boxing match right in your terminal. Nothing in the ring is made up:
+
+| In the ring | In the race |
+|---|---|
+| A punch | The agent changed files. More files, bigger combination |
+| Lights down, a wind-up | Its work is being checked with your command |
+| A miss and a knockdown | The check failed |
+| A knockout | The check passed. It won |
+| A yellow card | It edited existing tests |
+| Sitting on the stool | It needs an answer from you |
+
+You read the winner's diff and decide whether to keep it.
 
 ## Install
 
@@ -71,11 +81,13 @@ not committed. Everyone else's is saved in git too, under `refs/bloodsport/`.
 ## Share
 
 ```sh
-bloodsport replay   # the newest race as one web page, which also saves video
-bloodsport stats    # who wins your races, and how fast
+bloodsport replay               # the newest fight as one web page, about 45 seconds long
+bloodsport replay --terminals   # what the agents' terminals showed instead
+bloodsport stats                # who wins your races, and how fast
 ```
 
-A replay is a single file that works offline. Bloodsport uploads nothing. It
+A replay is a single file of 3 to 4 MB that works offline. Open it to watch the
+fight, save it as a video, or save the winner's poster. Bloodsport uploads nothing. It
 hides what looks like a secret, tells you what it hid, and **can miss some, so
 watch a replay through before you share it.**
 
@@ -120,8 +132,13 @@ blood build --release -o bloodsport
 ```
 
 If the build picks up an old Clang on a Mac, put `BLOOD_CC=/usr/bin/clang` in front.
-Run the tests with `blood test`, `scripts/e2e.sh ./bloodsport` and
-`scripts/e2e-demo.sh ./bloodsport`; the last two need tmux.
+Run the tests with `blood test`, `scripts/e2e.sh ./bloodsport`,
+`scripts/e2e-demo.sh ./bloodsport` and `scripts/e2e-corner.sh ./bloodsport`; the scripts need tmux.
+
+## Not affiliated
+
+The fighters are original drawings. Bloodsport isn't made or endorsed by the
+companies behind the agents it runs, and their names belong to them.
 
 ## License
 

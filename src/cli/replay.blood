@@ -16,9 +16,15 @@ priv fn pick_race(root: str, id: Option<str>) -> RaceRecord needs { std.sys.Fs }
     fail BadInput { why: "no finished race here yet; run one, or try 'bloodsport demo'" }
 }
 
+/// A file's size as "58 KB" or "3.2 MB".
+pub fn size_text(bytes: u64) -> str {
+    let tenths = (bytes + 50_000) / 100_000
+    if tenths < 10 { "${std.num.max(bytes / 1000, 1)} KB" } else { "${tenths / 10}.${tenths % 10} MB" }
+}
+
 /// What the user should know about a finished replay.
 pub fn replay_text(r: Replay, path: str, unread: Vec<str>) -> str {
-    let lines: Vec<str> = ["", "  $path", "  ${plural(r.length_ms / 1000, "second", "seconds")}, ${count_text(r.page.len() / 1000)} KB, works offline"]
+    let lines: Vec<str> = ["", "  $path", "  ${plural(r.length_ms / 1000, "second", "seconds")}, ${size_text(r.page.len())}, works offline"]
     if r.hidden.len() > 0 {
         let parts = [h.0.text(h.1) for h in r.hidden]
         lines.push("  Hidden: ${std.text.join(parts, ", ")}.")
@@ -34,7 +40,7 @@ pub fn replay_text(r: Replay, path: str, unread: Vec<str>) -> str {
 }
 
 /// Runs the `replay` command and returns its exit code.
-pub fn replay_command(id: Option<str>, out: Option<str>) -> u8
+pub fn replay_command(id: Option<str>, out: Option<str>, look: Look) -> u8
 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process } fails { BadInput, std.sys.IoError } {
     let repo = Repo.open(std.sys.cwd()?)?
     let record = pick_race(repo.root, id)?
@@ -44,7 +50,7 @@ needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process }
     }
     if out is .Some(path) && std.sys.Fs.exists(path)? { fail BadInput { why: "$path already exists; pick another name" } }
     let (known, unread) = known_secrets(repo.root)?
-    let replay = build_replay(record, data, move known)?
+    let replay = build_replay(record, data, move known, look)?
     let path = match out { .Some(p) => p.clone(), .None => "$dir/replay.html" }
     std.sys.write_text(path, replay.page)?
     std.sys.Stdio.write_out(replay_text(replay, path, unread))?

@@ -91,6 +91,8 @@ pub struct Fight {
     /// When the winning punch starts.
     pub won_ns: u64 = 0,
     pub is_judged: bool = false,
+    /// Whether this is a replay, where telling people what to press makes no sense.
+    pub is_show: bool = false,
 }
 
 /// Where the referee waits: at the side of the ring, or outside when more than two fight.
@@ -140,6 +142,9 @@ priv fn Fight.call(mut f: Fight, at_ns: u64, weight: u64, slot: Option<u64>, tex
     f.calls.push(Call { at_ns, weight, slot, text: text.clone() })
 }
 
+/// What to press, for those who can.
+priv fn Fight.advice(f: Fight, text: str) -> str { if f.is_show { "" } else { text.clone() } }
+
 /// The line on the announcer's desk at `now_ns`.
 pub fn Fight.line_at(f: Fight, now_ns: u64) -> Option<Call> {
     let best: Option<u64> = .None
@@ -158,18 +163,19 @@ pub fn Fight.line_at(f: Fight, now_ns: u64) -> Option<Call> {
 /// Whether the winning punch has landed, so the result is out.
 pub fn Fight.is_won(f: Fight, now_ns: u64) -> bool { f.champion is .Some(slot) && now_ns >= f.sides[slot].told_ns }
 
-/// Brings the show up to date with `race` at `now_ns`. Call it after every event and every tick.
-pub fn Fight.follow(mut f: Fight, race: Race, now_ns: u64) {
+/// Brings the show up to date with `race`. Call it after every event and every tick.
+pub fn Fight.follow(mut f: Fight, race: Race, beat: Beat) {
+    let now_ns = beat.show_ns
     let has_check = race.check.is_some()
     for slot: u64 in 0..f.sides.len() {
-        let status = race.fighters[slot].status(now_ns, has_check)
+        let status = race.fighters[slot].status(beat.race_ns, has_check)
         f.watch_work(slot, race.fighters[slot].stat, now_ns)
-        f.watch_check(slot, race, now_ns)
+        f.watch_check(slot, race, beat)
         f.watch_status(slot, status, race.fighters[slot], now_ns)
     }
     if f.champion.is_none() && race.winner() is .Some(slot) { f.crown(slot, race, now_ns) }
     if !has_check && !f.is_judged && f.sides.all({ s => s.mode is .Finished | .Retired }) { f.judge(now_ns) }
-    f.feint(race, now_ns)
+    f.feint(race, beat)
     f.forget(now_ns)
 }
 
@@ -185,12 +191,14 @@ priv fn Fight.watch_work(mut f: Fight, slot: u64, stat: DiffStat, now_ns: u64) {
         return
     }
     let .Some(punch) = Punch.of(before, stat) else { return }
+    if !(f.sides[slot].mode is .Fighting) { return }
     f.call(now_ns, LIGHT, .Some(slot), punch_call(name, punch, before, stat))
-    if f.sides[slot].mode is .Fighting { f.throw(slot, punch, now_ns) }
+    f.throw(slot, punch, now_ns)
 }
 
 /// The check starting is a wind-up; its result is a knockdown or a clean hit.
-priv fn Fight.watch_check(mut f: Fight, slot: u64, race: Race, now_ns: u64) {
+priv fn Fight.watch_check(mut f: Fight, slot: u64, race: Race, beat: Beat) {
+    let now_ns = beat.show_ns
     let verdict = race.fighters[slot].verdict
     let before = f.sides[slot].verdict
     if verdict == before { return }
@@ -198,7 +206,7 @@ priv fn Fight.watch_check(mut f: Fight, slot: u64, race: Race, now_ns: u64) {
     let name = f.sides[slot].name.clone()
     match verdict {
         .Running { since_ns } => {
-            f.wind_up(slot, since_ns)
+            f.wind_up(slot, beat.show_of(since_ns))
             f.call(now_ns, HEAVY, .Some(slot), "$name takes a big swing. Running ${race.check ?? "the check"}")
         },
         .Failed { code } => f.fall(slot, "$name's check failed with exit code $code.", now_ns),
@@ -217,7 +225,7 @@ priv fn Fight.watch_status(mut f: Fight, slot: u64, status: Status, fighter: Fig
         .Working => { if mode is .Resting | .Finished | .Retired { f.wake(slot, now_ns) } },
         .NeedsYou { .. } => {
             f.sides[slot].woke_ns = .None
-            if f.sides[slot].coach_ns is .Some(at) && now_ns >= at && f.champion.is_none() {
+            if f.sides[slot].coach_ns is .Some(at) && now_ns >= at && f.champion.is_none() && !f.is_show {
                 f.sides[slot].coach_ns = .None
                 f.call(now_ns, HEAVY, .Some(slot), "$name is on the stool. Press ${slot + 1}, then r, to send it what the check printed.")
             }
@@ -225,7 +233,7 @@ priv fn Fight.watch_status(mut f: Fight, slot: u64, status: Status, fighter: Fig
             let is_judged = !fighter.is_check_running && fighter.checked_output_ns == .Some(fighter.last_output_ns)
             if is_judged && mode is .Fighting {
                 f.sit(slot, now_ns)
-                f.call(now_ns, HEAVY, .Some(slot), "$name has gone quiet and may need you. Press ${slot + 1}, then enter, to answer.")
+                f.call(now_ns, HEAVY, .Some(slot), "$name has gone quiet and may need you.${f.advice(" Press ${slot + 1}, then enter, to answer.")}")
             }
         },
         .Done => {
@@ -300,7 +308,7 @@ priv fn Fight.crown(mut f: Fight, slot: u64, race: Race, now_ns: u64) {
 priv fn Fight.judge(mut f: Fight, now_ns: u64) {
     f.is_judged = true
     f.show(now_ns, .Time)
-    f.call(now_ns, FINAL, .None, "Everyone is done. No check was given, so you are the judge: d shows an agent's changes.")
+    f.call(now_ns, FINAL, .None, "Everyone is done. No check was given, so you are the judge${f.advice(": d shows an agent's changes")}.")
 }
 
 /// Drops what is long over, so a long race doesn't slow the show down.

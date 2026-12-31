@@ -65,14 +65,23 @@ priv fn paint_run(mut g: terminal.Grid, area: ui.tokens.Area, row: u64, run: vt.
     let _ = terminal.put_str_clipped(mut g, x, row, width, run.text, style)
 }
 
+/// The first row to show in an area `height` rows tall. Only a replay's corner is ever smaller than
+/// the terminal; it shows the rows that end with the last text, where agents ask their questions.
+priv fn top_row(p: Pane, height: u64) -> u64 {
+    let used = p.snap.rows.len()
+    while used > height && p.snap.rows[used - 1].runs.all({ r => r.text.trim().is_empty() }) { used -= 1 }
+    used.saturating_sub(height)
+}
+
 /// Paints the pane's terminal into `area`. Cells outside the terminal get the plain surface.
 pub fn Pane.paint(mut p: Pane, mut g: terminal.Grid, area: ui.tokens.Area) {
     p.term.snapshot_into(mut p.snap)
     terminal.push_clip(mut g, area)
     terminal.clear_rect(mut g, area, ink(INK, SURFACE))
+    let top = top_row(p, area.h.to_u64())
     let rows = std.num.min(p.snap.rows.len(), area.h.to_u64())
-    for i in 0..rows {
-        let row = area.y.to_u64() + i
+    for i in top..top + rows {
+        let row = area.y.to_u64() + i - top
         for span in p.snap.rows[i].bg_spans {
             let strip = terminal.rect(area.x.to_u64() + span.start_col, row, span.end_col - span.start_col, 1)
             let bg = color_of(p.term, span.color.to_packed(), SURFACE)
@@ -90,7 +99,9 @@ pub fn Pane.cursor_in(p: Pane, area: ui.tokens.Area) -> Option<(u64, u64)> {
     match p.snap.cursor {
         .Visible { row, col, .. } => {
             let x = area.x.to_u64() + col
-            let y = area.y.to_u64() + row
+            let top = top_row(p, area.h.to_u64())
+            if row < top { return .None }
+            let y = area.y.to_u64() + row - top
             if area.contains(x, y) { .Some((x, y)) } else { .None }
         },
         .Hidden | .ScrolledAway => .None,

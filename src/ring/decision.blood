@@ -25,9 +25,9 @@ priv fn card_order(race: Race) -> Vec<u64> {
 
 /// Draws the card on the side of the ring where the winner isn't. `middle` is the winner's column and
 /// `half` how much room the winner takes on each side of it.
-pub fn draw_card(mut g: terminal.Grid, l: RingLayout, race: Race, view: View, fight: Fight, middle: u64, half: u64, now_ns: u64) {
+pub fn draw_card(mut g: terminal.Grid, l: RingLayout, race: Race, view: View, fight: Fight, middle: u64, half: u64, beat: Beat) {
     let .Some(winner) = fight.champion else { return }
-    if now_ns < fight.won_ns + CARD_AFTER_NS { return }
+    if beat.show_ns < fight.won_ns + CARD_AFTER_NS { return }
     let is_left = middle * 2 >= l.cols
     let room = if is_left { middle.saturating_sub(half) } else { l.cols.saturating_sub(middle + half) }
     let width = std.num.min(CARD_WIDTH, room.saturating_sub(3))
@@ -50,8 +50,12 @@ pub fn draw_card(mut g: terminal.Grid, l: RingLayout, race: Race, view: View, fi
         let ink_of = Corner.of_slot(order[i]).hex()
         let _ = put_text(mut g, x + 2, row, 4, if i < places { place_text(i) } else { "–" }, ink_bold(if i < places { PASS } else { CHALK }, BOARD))
         let at = put_text(mut g, x + 7, row, width - 9, f.agent.label, ink_bold(ink_of, BOARD))
-        let _ = put_right(mut g, at + 2, x + width - 2, row, result_text(f, fight.sides[order[i]], now_ns), ink(BONE, BOARD))
+        let _ = put_right(mut g, at + 2, x + width - 2, row, result_text(f, fight.sides[order[i]], beat.race_ns), ink(BONE, BOARD))
         if is_tall { let _ = put_text(mut g, x + 7, row + 1, width - 9, if f.stat.files == 0 { "no changes" } else { work_text(f.stat) }, ink(CHALK, BOARD)) }
+    }
+    if fight.is_show {
+        if race.check is .Some(c) { let _ = put_text(mut g, x + 2, y + height - 2, width - 4, "first to pass $c", ink(CHALK, BOARD)) }
+        return
     }
     put_hints(mut g, x + 2, x + width - 1, y + height - 2, [
         KeyHint { key: "k", label: "keep ${race.fighters[view.focus].agent.label}" }, KeyHint { key: "d", label: "its changes" },

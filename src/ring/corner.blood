@@ -23,22 +23,22 @@ pub fn CornerLayout.of(cols: u64, rows: u64, box: PaneBox) -> Option<CornerLayou
 }
 
 /// Draws the whole corner scene.
-pub fn draw_corner(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: View, mut ring: Ring, at: CornerLayout, now_ns: u64) {
+pub fn draw_corner(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: View, mut ring: Ring, at: CornerLayout, beat: Beat) {
     let slot = at.panel.slot
     let left = at.panel.body.w.to_u64()
     terminal.clear_rect(mut g, terminal.rect(0, CORNER_TOP, at.cols, at.rows - CORNER_TOP - 1), ink(CHALK, BOARD))
     ring.canvas.fit(at.cols - left, (at.rows - CORNER_TOP - CORNER_BOTTOM) * 2)
-    let is_asking = race.fighters[slot].status(now_ns, race.check.is_some()) is .NeedsYou { .. }
-    ring.fight.draw_seat(mut ring.canvas, slot, is_asking, now_ns, ring.is_calm)
+    let is_asking = race.fighters[slot].status(beat.race_ns, race.check.is_some()) is .NeedsYou { .. }
+    ring.fight.draw_seat(mut ring.canvas, slot, is_asking, beat.show_ns, ring.is_calm)
     ring.canvas.show(mut g, left, CORNER_TOP, 0, 0)
     panes[slot].paint(mut g, at.panel.body)
-    draw_title(mut g, at.panel.title, race, slot, view, panes[slot].term.viewport_offset(), now_ns)
+    draw_title(mut g, at.panel.title, race, slot, view, panes[slot].term.viewport_offset(), beat.race_ns)
     if view.is_typing && view.dialog.is_none() {
         if panes[slot].cursor_in(at.panel.body) is .Some(spot) { terminal.set_cursor(mut g, spot.0, spot.1, true) }
     }
-    draw_hud(mut g, race, slot, ring.fight, now_ns)
-    draw_desk(mut g, at.rows - CORNER_BOTTOM, race, ring.fight, now_ns)
-    draw_footer(mut g, terminal.rect(0, at.rows - 1, at.cols, 1), race, view, now_ns)
+    draw_hud(mut g, race, slot, ring.fight, beat)
+    draw_desk(mut g, at.rows - CORNER_BOTTOM, race, ring.fight, beat.show_ns)
+    draw_footer(mut g, terminal.rect(0, at.rows - 1, at.cols, 1), race, view, beat.race_ns)
 }
 
 /// A seated figure's size with its stool, in ring units, with room for a question mark beside it.

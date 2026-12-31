@@ -88,6 +88,8 @@ priv fn jab() -> DemoAgent {
         .Edit { file: "slugify.sh", content: FIXED, removed: ["  printf '%s' \"$$1\" | tr 'A-Z ' 'a-z-'"], added: [
             "  printf '%s' \"$$1\" | tr 'A-Z' 'a-z' |", "    tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$$//'",
         ] },
+        // Long enough for the other one's win to sink in.
+        .Think { about: "Running sh test.sh", ms: 5600 },
         .Say { text: "Now it's done. Really." },
     ] }
 }

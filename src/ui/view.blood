@@ -27,6 +27,8 @@ pub struct View {
     pub can_ring: bool = false,
     /// Whose corner the show has cut to by itself, because that agent needs you.
     pub visit: Option<u64> = .None,
+    /// Whether this is a replay for people who only watch, so nothing explains the keys.
+    pub is_show: bool = false,
 }
 
 /// A status as words with a mark, and its colour.
@@ -226,6 +228,7 @@ priv fn draw_footer(mut g: terminal.Grid, area: ui.tokens.Area, race: Race, view
     terminal.clear_rect(mut g, area, ink(INK, RAISED))
     let y = area.y.to_u64()
     let right = area.right()
+    if view.is_show { draw_caption(mut g, y); return }
     let scene = view.scene(g.cols, g.rows, race.fighters.len())
     // The show brought you here to answer, so how to do that comes before any message.
     if scene is .Corner { .. } && !view.is_typing {
@@ -323,7 +326,9 @@ pub fn View.scene(view: View, cols: u64, rows: u64, count: u64) -> Scene {
     if !view.is_ring || !view.can_ring || view.review.is_some() || !ring_fits(cols, rows) { return .Terminals }
     let guest: Option<u64> = if view.is_typing { .Some(view.focus) } else { view.visit }
     let .Some(slot) = guest else { return .Ring }
-    let .Some(box) = view.layout(cols, rows, count).pane_of(slot) else { return .Terminals }
+    // A show has a size of its own, so whether the race was zoomed says nothing here.
+    let full = if view.is_show { Layout.compute(cols, rows, count, .None) } else { view.layout(cols, rows, count) }
+    let .Some(box) = full.pane_of(slot) else { return .Terminals }
     if CornerLayout.of(cols, rows, box) is .Some(at) { return .Corner { at } }
     if view.is_typing { .Terminals } else { .Ring }
 }

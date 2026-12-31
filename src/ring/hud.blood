@@ -78,10 +78,10 @@ pub fn hud_cell(cols: u64, slot: u64, count: u64) -> (u64, u64) {
 }
 
 /// The second scoreboard line: what the agent is doing and has done.
-priv fn work_bits(f: Fighter, side: Side, has_check: bool, now_ns: u64) -> Vec<Bit> {
+priv fn work_bits(f: Fighter, side: Side, has_check: bool, beat: Beat) -> Vec<Bit> {
     // A result is news once its punch lands, on the board as everywhere else.
-    let is_open = now_ns < side.told_ns
-    let badge = badge_of(if is_open { .Checking } else { f.status(now_ns, has_check) }, now_ns)
+    let is_open = beat.show_ns < side.told_ns
+    let badge = badge_of(if is_open { .Checking } else { f.status(beat.race_ns, has_check) }, beat.show_ns)
     let failure: Option<str> = match f.verdict { _ if is_open => .None, .Failed { code } => .Some("✗ failed ($code)"), .TimedOut => .Some("✗ timed out"), _ => .None }
     let bits: Vec<Bit> = [Bit { text: badge.text.clone(), color: badge.color, rank: 0, is_bold: true }]
     if f.stat.files > 0 {
@@ -96,7 +96,7 @@ priv fn work_bits(f: Fighter, side: Side, has_check: bool, now_ns: u64) -> Vec<B
 
 /// The scoreboard: names and work left and right, round and clock between them. The part of the
 /// fighter at `focus` is lit.
-pub fn draw_hud(mut g: terminal.Grid, race: Race, focus: u64, fight: Fight, now_ns: u64) {
+pub fn draw_hud(mut g: terminal.Grid, race: Race, focus: u64, fight: Fight, beat: Beat) {
     let cols = g.cols
     let count = race.fighters.len()
     terminal.clear_rect(mut g, terminal.rect(0, 0, cols, 2), ink(BONE, BOARD))
@@ -108,15 +108,15 @@ pub fn draw_hud(mut g: terminal.Grid, race: Race, focus: u64, fight: Fight, now_
         let bg = if is_focused { blend(BOARD, corner, 34) } else { BOARD }
         terminal.clear_rect(mut g, terminal.rect(x, 0, width, 2), ink(BONE, bg))
         let name: Vec<Bit> = [Bit { text: "${slot + 1} ${std.text.ascii_upper_str(race.fighters[slot].agent.label)}", color: if is_focused { 0xFFFFFF } else { corner }, rank: 0, is_bold: true }]
-        if now_ns >= fight.sides[slot].told_ns && order.find_index({ s => s == slot }) is .Some(place) { name.push(Bit { text: place_text(place), color: PASS, rank: 1, is_bold: true }) }
+        if beat.show_ns >= fight.sides[slot].told_ns && order.find_index({ s => s == slot }) is .Some(place) { name.push(Bit { text: place_text(place), color: PASS, rank: 1, is_bold: true }) }
         let is_right = slot >= (count + 1) / 2
         if is_right { name.reverse() }
-        let work = work_bits(race.fighters[slot], fight.sides[slot], race.check.is_some(), now_ns)
+        let work = work_bits(race.fighters[slot], fight.sides[slot], race.check.is_some(), beat)
         put_bits(mut g, x + 1, 0, width - 2, move name, bg, is_right)
         put_bits(mut g, x + 1, 1, width - 2, move work, bg, is_right)
     }
     let middle = (cols - CLOCK_WIDTH) / 2
-    let (title, time) = if fight.champion is .Some(slot) && fight.is_won(now_ns) { ("FINAL", race.fighters[slot].finish_ns ?? now_ns) } else { ("ROUND ${fight.round}", now_ns) }
+    let (title, time) = if fight.champion is .Some(slot) && fight.is_won(beat.show_ns) { ("FINAL", race.fighters[slot].finish_ns ?? beat.race_ns) } else { ("ROUND ${fight.round}", beat.race_ns) }
     put_middle(mut g, middle, CLOCK_WIDTH, 0, title, ink_bold(CHALK, BOARD))
     put_middle(mut g, middle, CLOCK_WIDTH, 1, clock_text(time), ink_bold(0xFFFFFF, BOARD))
 }
@@ -158,11 +158,11 @@ pub fn draw_strips(mut g: terminal.Grid, l: RingLayout, lines: Vec<Vec<str>>) {
     }
 }
 
-/// The task, on the red cloth along the front of the ring.
-pub fn draw_apron(mut g: terminal.Grid, y: u64, race: Race) {
+/// The task, on the red cloth along the front of the ring. `flash` is how white the ring is right now.
+pub fn draw_apron(mut g: terminal.Grid, y: u64, race: Race, flash: u32) {
     let room = g.cols - 16
     let prize = match race.check { .Some(c) => "   first to pass $c wins", .None => "" }
     let full = "“${race.task}”$prize"
     let text = if ui.tokens.str_width_with(full, g.width_method) <= room { full } else { "“${race.task}”" }
-    put_middle(mut g, 8, room, y, text, ink_bold(0xFFE3DC, APRON))
+    put_middle(mut g, 8, room, y, text, ink_bold(0xFFE3DC, mix(APRON, 0xFFFFFF, flash)))
 }

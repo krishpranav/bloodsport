@@ -5,8 +5,6 @@ namespace bloodsport
 pub const REPLAY_FRAME_MS: u64 = 80
 /// How long a replay aims to run. Longer races are sped up to fit.
 priv const REPLAY_TARGET_MS: u64 = 45_000
-/// Stretches where nothing happens are cut to this.
-priv const MAX_IDLE_NS: u64 = 1_500_000_000
 /// Race time shown after the last thing worth seeing, in frames.
 priv const TAIL_FRAMES: u64 = 25
 
@@ -14,9 +12,21 @@ priv const TAIL_FRAMES: u64 = 25
 pub struct Schedule {
     /// Race time of each frame.
     pub times: Vec<u64>,
-    /// How many times faster than the race it plays, idle time aside.
+    /// How many times faster than the race it plays, idle time and results aside.
     pub speed: f64,
+    /// Time between frames.
+    pub frame_ms: u64 = REPLAY_FRAME_MS,
+    /// The first frame of the poster, in a show.
+    pub poster: Option<u64> = .None,
 }
+
+/// How a replay looks: the agents' terminals as they were, or the fight.
+@derive(Copy, Eq, Show)
+pub enum Look { Terminals, Show }
+
+/// The size of a show, whatever the window of the race was.
+pub const SHOW_COLS: u64 = 160
+pub const SHOW_ROWS: u64 = 45
 
 /// The time of the last check result or exit, or of the last entry when there was neither.
 priv fn last_highlight(entries: Vec<Entry>) -> u64 {
@@ -89,27 +99,41 @@ pub fn race_from_record(r: RaceRecord) -> Race {
     race
 }
 
-/// Plays `entries` and calls `on_frame` with the screen at each of `times`.
-pub fn play_frames(record: RaceRecord, move entries: Vec<Entry>, times: Vec<u64>, on_frame: |mut Arena, mut terminal.Grid, u64|) {
+/// Plays `entries` and calls `on_frame` with the screen at each planned time, and that time.
+pub fn play_frames(record: RaceRecord, move entries: Vec<Entry>, plan: Schedule, look: Look, on_frame: |mut Arena, mut terminal.Grid, u64|) {
     let a = Arena.new(race_from_record(record), 120, 36)
-    let g = terminal.new_grid(120, 36)
+    let g = terminal.new_grid(SHOW_COLS, SHOW_ROWS)
+    if look is .Show { a.open_show() }
     let next = 0u64
     for e in move entries {
-        while next < times.len() && times[next] < e.at_ns {
-            draw_frame(mut a, mut g, times[next])
-            on_frame(mut a, mut g, times[next])
+        while next < plan.times.len() && plan.times[next] < e.at_ns {
+            draw_frame(mut a, mut g, plan, look, next)
+            on_frame(mut a, mut g, plan.times[next])
             next += 1
         }
+        if look is .Show { a.show_ns = .Some(next * plan.frame_ms * NS_PER_MS) }
         replay_entry(mut a, move e)
     }
-    while next < times.len() {
-        draw_frame(mut a, mut g, times[next])
-        on_frame(mut a, mut g, times[next])
+    while next < plan.times.len() {
+        draw_frame(mut a, mut g, plan, look, next)
+        on_frame(mut a, mut g, plan.times[next])
         next += 1
     }
 }
 
-priv fn draw_frame(mut a: Arena, mut g: terminal.Grid, now_ns: u64) {
-    if g.cols != a.cols || g.rows != a.rows { terminal.resize(mut g, a.cols, a.rows) }
-    a.draw(mut g, now_ns)
+/// Draws frame `i`. A show has its own size and clock.
+priv fn draw_frame(mut a: Arena, mut g: terminal.Grid, plan: Schedule, look: Look, i: u64) {
+    if look is .Terminals {
+        if g.cols != a.cols || g.rows != a.rows { terminal.resize(mut g, a.cols, a.rows) }
+        a.draw(mut g, plan.times[i])
+        return
+    }
+    let show_ns = i * plan.frame_ms * NS_PER_MS
+    a.show_ns = .Some(show_ns)
+    if plan.poster is .Some(from) && i >= from && a.ring.fight.champion is .Some(winner) {
+        terminal.hide_cursor(mut g)
+        draw_poster(mut g, mut a.ring.canvas, a.race, a.ring.fight, winner, show_ns.to_f64() / NS_PER_SEC.to_f64())
+    } else {
+        a.draw(mut g, plan.times[i])
+    }
 }

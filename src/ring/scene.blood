@@ -15,15 +15,29 @@ pub struct Ring {
     pub bell_ns: u64 = 0,
     /// Whether the focus has gone to the winner. It goes there once.
     pub is_crowned: bool = false,
+    /// When a replay may cut to a corner by itself again.
+    pub rested_ns: u64 = 0,
     /// Whether each fighter was on its stool at the last look.
     pub is_seated: Vec<bool>,
-    /// Whose corner to cut to, from when, and until when.
-    pub visit: Option<(u64, u64, u64)> = .None,
+    pub visit: Option<Visit> = .None,
+}
+
+/// A cut to the corner of the fighter at `slot`.
+@derive(Copy, Eq, Show)
+pub struct Visit {
+    pub slot: u64,
+    pub from_ns: u64,
+    pub to_ns: u64,
+    /// Whether it ends when the fighter gets up from its stool.
+    pub is_seated: bool = true,
 }
 
 /// A fighter gets this long to sit down before the show cuts to its corner, and stays there this long.
 priv const VISIT_AFTER_NS: u64 = 900_000_000
 priv const VISIT_NS: u64 = 6_000_000_000
+/// A replay has less time, and leaves the ring for a corner only so often.
+priv const SHOW_VISIT_NS: u64 = 4_000_000_000
+priv const SHOW_VISIT_EVERY_NS: u64 = 14_000_000_000
 
 /// Most lines kept for a strip.
 priv const STRIP_LINES: u64 = 24
@@ -60,23 +74,37 @@ pub fn Ring.corner_visit(mut r: Ring, now_ns: u64) -> Option<u64> {
     let is_busy = r.is_calm || r.is_intro(now_ns) || r.fight.champion.is_some() || r.fight.is_judged || r.fight.sides.any({ s => s.mode is .Swinging { .. } || now_ns < s.told_ns })
     for slot: u64 in 0..r.is_seated.len() {
         let is_seated = r.fight.sides[slot].mode is .Resting
-        if is_seated && !r.is_seated[slot] && !is_busy && r.visit.is_none() { r.visit = .Some((slot, now_ns + VISIT_AFTER_NS, now_ns + VISIT_AFTER_NS + VISIT_NS)) }
+        if is_seated && !r.is_seated[slot] && !is_busy && r.visit.is_none() && now_ns >= r.rested_ns {
+            let from_ns = now_ns + VISIT_AFTER_NS
+            r.visit = .Some(Visit { slot, from_ns, to_ns: from_ns + (if r.fight.is_show { SHOW_VISIT_NS } else { VISIT_NS }) })
+        }
         r.is_seated[slot] = is_seated
     }
     let .Some(v) = r.visit else { return .None }
-    if is_busy || !r.is_seated[v.0] || now_ns >= v.2 { r.visit = .None; return .None }
-    if now_ns >= v.1 { .Some(v.0) } else { .None }
+    if is_busy || (v.is_seated && !r.is_seated[v.slot]) || now_ns >= v.to_ns {
+        r.visit = .None
+        if r.fight.is_show && now_ns > v.from_ns { r.rested_ns = now_ns + SHOW_VISIT_EVERY_NS }
+        return .None
+    }
+    if now_ns >= v.from_ns { .Some(v.slot) } else { .None }
+}
+
+/// Cuts to the corner of the agent that someone types to, in a replay. It stays long enough to read,
+/// however fast the race's clock runs.
+pub fn Ring.visit_typing(mut r: Ring, slot: u64, now_ns: u64) {
+    if r.visit is .Some(v) && now_ns >= v.from_ns { return }
+    r.visit = .Some(Visit { slot, from_ns: now_ns, to_ns: now_ns + SHOW_VISIT_NS, is_seated: false })
 }
 
 /// Draws one frame of the ring view.
-pub fn draw_ring(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: View, mut ring: Ring, now_ns: u64) {
+pub fn draw_ring(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: View, mut ring: Ring, beat: Beat) {
     terminal.hide_cursor(mut g)
     if view.scene(g.cols, g.rows, panes.len()) is .Corner { at } {
-        draw_corner(mut g, race, mut panes, view, mut ring, at, now_ns)
-    } else if ring.is_intro(now_ns) {
-        draw_intro(mut g, mut ring.canvas, race, ring.fight, ring.forms, now_ns, ring.is_calm)
+        draw_corner(mut g, race, mut panes, view, mut ring, at, beat)
+    } else if ring.is_intro(beat.show_ns) {
+        draw_intro(mut g, mut ring.canvas, race, ring.fight, ring.forms, beat.show_ns, ring.is_calm)
     } else {
-        draw_fight(mut g, race, mut panes, view, mut ring, now_ns)
+        draw_fight(mut g, race, mut panes, view, mut ring, beat)
     }
     if view.dialog is .Some(d) {
         let cols = g.cols
@@ -85,25 +113,25 @@ pub fn draw_ring(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: V
     }
 }
 
-priv fn draw_fight(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: View, mut ring: Ring, now_ns: u64) {
+priv fn draw_fight(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: View, mut ring: Ring, beat: Beat) {
     let l = RingLayout.of(g.cols, g.rows)
     ring.canvas.fit(l.cols, l.stage_rows * 2)
     let s = Stage.of(ring.canvas.w, ring.canvas.h)
-    ring.fight.draw(mut ring.canvas, s, now_ns, ring.is_calm)
-    let (dx, dy) = if ring.is_calm { (0i64, 0i64) } else { ring.fight.shake_at(now_ns) }
+    ring.fight.draw(mut ring.canvas, s, beat.show_ns, ring.is_calm)
+    let (dx, dy) = if ring.is_calm { (0i64, 0i64) } else { ring.fight.shake_at(beat.show_ns) }
     ring.canvas.show(mut g, 0, l.stage, dx, dy)
-    draw_apron(mut g, l.desk - 1, race)
+    draw_apron(mut g, l.desk - 1, race, if ring.is_calm { 0 } else { ring.fight.flash_at(beat.show_ns) })
     if ring.fight.champion is .Some(slot) {
-        let middle = std.num.clamp(s.mid + s.px(ring.fight.sides[slot].track.at(now_ns).x), 0, s.w - 1).to_u64()
-        draw_card(mut g, l, race, view, ring.fight, middle, s.px(17.0).to_u64(), now_ns)
+        let middle = std.num.clamp(s.mid + s.px(ring.fight.sides[slot].track.at(beat.show_ns).x), 0, s.w - 1).to_u64()
+        draw_card(mut g, l, race, view, ring.fight, middle, s.px(17.0).to_u64(), beat)
     }
     for slot: u64 in 0..panes.len() {
         if !ring.is_unread[slot] { continue }
         ring.strips[slot] = panes[slot].latest(STRIP_LINES)
         ring.is_unread[slot] = false
     }
-    draw_hud(mut g, race, view.focus, ring.fight, now_ns)
-    draw_desk(mut g, l.desk, race, ring.fight, now_ns)
+    draw_hud(mut g, race, view.focus, ring.fight, beat)
+    draw_desk(mut g, l.desk, race, ring.fight, beat.show_ns)
     draw_strips(mut g, l, ring.strips)
-    draw_footer(mut g, terminal.rect(0, l.rows - 1, l.cols, 1), race, view, now_ns)
+    draw_footer(mut g, terminal.rect(0, l.rows - 1, l.cols, 1), race, view, beat.race_ns)
 }

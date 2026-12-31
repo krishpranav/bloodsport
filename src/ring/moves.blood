@@ -111,12 +111,13 @@ priv fn Fight.shadow_box(mut f: Fight, slot: u64, now_ns: u64) {
 
 /// Keeps working fighters moving between punches: a jab that is caught or falls short. Feints fall
 /// on a fixed beat, and only while the agent is printing.
-pub fn Fight.feint(mut f: Fight, race: Race, now_ns: u64) {
+pub fn Fight.feint(mut f: Fight, race: Race, now: Beat) {
+    let now_ns = now.show_ns
     for slot: u64 in 0..f.sides.len() {
         let beat = (now_ns + LEAD_NS + slot * FEINT_NS / 2) / FEINT_NS
         if beat <= f.sides[slot].feint { continue }
         f.sides[slot].feint = beat
-        if !(f.sides[slot].mode is .Fighting) || race.fighters[slot].is_quiet(now_ns) || race.fighters[slot].pulse_at(now_ns, 1) == 0 { continue }
+        if !(f.sides[slot].mode is .Fighting) || race.fighters[slot].is_quiet(now.race_ns) || race.fighters[slot].pulse_at(now.race_ns, 1) == 0 { continue }
         if f.sides[slot].track.end_ns() > now_ns { continue }
         let at = std.num.max((beat * FEINT_NS).saturating_sub(slot * FEINT_NS / 2), now_ns)
         let kind = scatter((beat * 7 + slot * 3).to_i64())

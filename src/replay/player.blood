@@ -40,7 +40,7 @@ th, td { padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); white-sp
 td:first-child { font-weight: 600; }
 footer { margin-top: 24px; color: var(--muted); font-size: 13px; }
 footer a { color: var(--ink); }
-@media (max-width: 640px) { .controls { flex-wrap: wrap; } .track { order: -1; flex-basis: 100%; } }
+@media (max-width: 640px) { .controls { flex-wrap: wrap; } .track { order: -2; flex: 1 0 calc(100% - 120px); } #time { order: -1; } }
 </style>
 "#
 
@@ -78,23 +78,40 @@ const canvas = $('screen'), ctx = canvas.getContext('2d', { alpha: false });
 const FONT = 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace';
 const SIZE = 14, SCALE = Math.max(2, Math.ceil(window.devicePixelRatio || 1));
 ctx.font = SIZE + 'px ' + FONT;
-const CW = Math.round(ctx.measureText('M').width * SCALE), CH = Math.round(SIZE * 1.32) * SCALE;
+const CW = Math.round(ctx.measureText('M').width * SCALE);
+// A show is made of half cells, which have to come out square.
+const CH = D.show ? CW * 2 : Math.round(SIZE * 1.32) * SCALE;
 const BASE = Math.round(CH * 0.74);
-let cols = 0, rows = 0, cells = [], frame = -1, dirty = new Set();
+let cols = 0, rows = 0, cells = [], frame = -1, dirty = new Map();
+
+// Picture colours are numbers of two digits in base 90; see DIGITS in frames.blood.
+const COLORS = D.colors.match(/.{6}/g) || [];
+const digit = c => c - 35 - (c > 60) - (c > 92);
+const colorAt = (text, i) => '#' + COLORS[digit(text.charCodeAt(i)) * 90 + digit(text.charCodeAt(i + 1))];
+
+// The columns to draw again, by row.
+function touch(y, from, to) {
+  const d = dirty.get(y);
+  if (d) { d[0] = Math.min(d[0], from); d[1] = Math.max(d[1], to); } else dirty.set(y, [from, to]);
+}
+function touchAll() { for (let y = 0; y < rows; y++) touch(y, 0, cols); }
 
 function applyFrame(f) {
   let i = 1;
   if (typeof f[1] === 'number') {
     cols = f[1]; rows = f[2]; i = 3;
-    cells = Array.from({ length: rows }, () => Array.from({ length: cols }, () => [' ', 0]));
-    dirty = new Set(cells.keys());
+    cells = Array.from({ length: rows }, () => Array.from({ length: cols }, () => [' ', D.styles[0]]));
+    touchAll();
   }
   for (; i < f.length; i++) {
     const r = f[i], row = cells[r[0]];
     let col = r[1];
-    for (let j = 2; j < r.length; j += 2)
-      for (const ch of r[j + 1]) row[col++] = [ch, r[j]];
-    dirty.add(r[0]);
+    for (let j = 2; j < r.length; j += 2) {
+      const text = r[j + 1], style = D.styles[r[j]];
+      if (style) for (const ch of text) row[col++] = [ch, style];
+      else for (let k = 0; k < text.length; k += 4) row[col++] = ['\u2580', [colorAt(text, k), colorAt(text, k + 2), 0]];
+    }
+    touch(r[0], r[1], col);
   }
 }
 
@@ -127,17 +144,18 @@ function shape(ch, x, y) {
   return true;
 }
 
-function drawRow(y) {
+function drawRow(y, from, to) {
   const row = cells[y], top = y * CH;
-  for (let x = 0; x < cols;) {
+  while (from > 0 && row[from][0] === '') from--;
+  for (let x = from; x < to;) {
     let end = x + 1;
-    while (end < cols && row[end][1] === row[x][1]) end++;
-    ctx.fillStyle = D.styles[row[x][1]][1];
+    while (end < to && row[end][1][1] === row[x][1][1]) end++;
+    ctx.fillStyle = row[x][1][1];
     ctx.fillRect(x * CW, top, (end - x) * CW, CH);
     x = end;
   }
-  for (let x = 0; x < cols; x++) {
-    const [ch, id] = row[x], [fg, , bits] = D.styles[id];
+  for (let x = from; x < to; x++) {
+    const [ch, [fg, , bits]] = row[x];
     if (ch === '' || (ch === ' ' && !(bits & D.attrs.underline)) || bits & D.attrs.hidden) continue;
     const wide = x + 1 < cols && row[x + 1][0] === '' ? 2 : 1;
     ctx.fillStyle = fg;
@@ -154,8 +172,8 @@ function drawRow(y) {
 
 function paint() {
   const w = cols * CW, h = rows * CH;
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; dirty = new Set(cells.keys()); }
-  for (const y of dirty) drawRow(y);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; touchAll(); }
+  for (const [y, [from, to]] of dirty) drawRow(y, from, to);
   dirty.clear();
 }
 
@@ -259,7 +277,7 @@ for (const [ms, slot] of D.marks) {
   m.style.background = D.agents[slot].color;
   $('marks').append(m);
 }
-$('about').append(D.speed > 1.05 ? 'Played ' + D.speed.toFixed(1) + ' times faster, with idle time cut. ' : '', 'Recorded with ');
+$('about').append(D.speed > 1.05 ? (D.show ? 'Quiet parts run ' : 'Played ') + D.speed.toFixed(1) + ' times faster, with idle time cut. ' : '', 'Recorded with ');
 $('about').append(Object.assign(document.createElement('a'), { href: D.home, textContent: 'Bloodsport', rel: 'noreferrer' }), '.');
 $('seek').max = length;
 $('seek').oninput = e => { setPlaying(false); show(+e.target.value); setPlaying(false); };

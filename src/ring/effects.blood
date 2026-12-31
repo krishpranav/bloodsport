@@ -54,7 +54,7 @@ pub fn Fight.shake_at(f: Fight, now_ns: u64) -> (i64, i64) {
 }
 
 /// How white the picture is, of `FULL`.
-priv fn Fight.flash_at(f: Fight, now_ns: u64) -> u32 {
+pub fn Fight.flash_at(f: Fight, now_ns: u64) -> u32 {
     for c in f.cues { if c.effect is .Flash && through(c.at_ns, FLASH_NS, now_ns) is .Some(k) { return strength(0.85 * (1.0 - k * 0.6)) } }
     0
 }
@@ -106,6 +106,9 @@ pub fn draw_trail(mut c: Canvas, r: Rig, hand: Spot, color: u32) {
     }
 }
 
+/// Room a fighter with raised arms takes up on each side, in ring units.
+priv const CHAMPION_HALF: f64 = 13.0
+
 /// A word that fills the ring for a moment.
 priv struct Word { text: str, long: u64, look: Lettering, most: f64 }
 
@@ -127,11 +130,15 @@ priv fn word_of(e: Effect) -> Option<Word> {
 /// The newest word, over the crowd and behind the fighters.
 pub fn Fight.draw_words(f: Fight, mut c: Canvas, s: Stage, now_ns: u64, is_front: bool) {
     let shown: Option<(Word, f64)> = .None
+    // Where the winner of a knockout stands while the word is up.
+    let champion: Option<i64> = .None
     for cue in f.cues {
         // The knockout goes behind the fighters, so it never hides the punch it is about.
         if is_front == (cue.effect is .Knockout) { continue }
         let .Some(w) = word_of(cue.effect) else { continue }
-        if through(cue.at_ns, ms(w.long), now_ns) is .Some(k) { shown = .Some((w, k)) }
+        let .Some(k) = through(cue.at_ns, ms(w.long), now_ns) else { continue }
+        champion = if !is_front && f.champion is .Some(slot) { .Some(s.mid + s.px(f.sides[slot].track.at(cue.at_ns + ms(w.long / 2)).x)) } else { .None }
+        shown = .Some((w, k))
     }
     let .Some((w, k)) = shown else { return }
     let most = std.num.max(nearest(w.most * s.scale), 1)
@@ -139,7 +146,11 @@ pub fn Fight.draw_words(f: Fight, mut c: Canvas, s: Stage, now_ns: u64, is_front
     if scale == 0 { return }
     // It slams in one size bigger.
     let size = if k * w.long.to_f64() < 90.0 && big_width(w.text, scale + 1) < s.w { scale + 1 } else { scale }
-    c.big(w.text, s.mid, std.num.max(s.px(4.0), 1), size, w.look)
+    let y = std.num.max(s.px(4.0), 1)
+    let .Some(x) = champion else { c.big(w.text, s.mid, y, size, w.look); return }
+    let at = knockout_spots(x, s.px(CHAMPION_HALF), s.w, size)
+    c.big("K", at.k + big_width("K", at.scale) / 2, y, at.scale, w.look)
+    c.big("O!", at.o + big_width("O!", at.scale) / 2, y, at.scale, w.look)
 }
 
 /// The referee's count, above whoever is down.

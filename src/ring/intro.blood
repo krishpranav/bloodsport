@@ -31,6 +31,7 @@ pub fn draw_intro(mut g: terminal.Grid, mut c: Canvas, race: Race, fight: Fight,
     c.fit(g.cols, (g.rows - 1) * 2)
     if now_ns < TITLE_NS { draw_title_card(mut g, mut c, race, now_ns) } else { draw_face_off(mut g, mut c, fight, forms, now_ns - TITLE_NS, is_calm) }
     let last = g.rows - 1
+    if fight.is_show { draw_caption(mut g, last); return }
     let cols = g.cols
     terminal.clear_rect(mut g, terminal.rect(0, last, cols, 1), ink(CHALK, BOARD))
     put_middle(mut g, 0, cols, last, "any key skips this", ink(CHALK, BOARD))

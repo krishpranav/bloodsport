@@ -1,0 +1,91 @@
+/// How a race becomes a show of about 45 seconds: real time around every result, and a faster clock
+/// in between. The fighters always move at their own speed; see `Beat`.
+namespace bloodsport
+
+/// Time between frames of a show.
+pub const SHOW_FRAME_MS: u64 = 40
+/// How long a show aims to run, and the least of it that is left for the race between results.
+priv const SHOW_TARGET_MS: u64 = 45_000
+priv const SHOW_BETWEEN_MS: u64 = 12_000
+/// Stretches where nothing happens are cut to this.
+pub const MAX_IDLE_NS: u64 = 1_500_000_000
+/// Real time after the first bell, before and after a result, and how long the poster stays.
+priv const AFTER_BELL_NS: u64 = 2_500_000_000
+priv const BEFORE_RESULT_NS: u64 = 300_000_000
+priv const KNOCKDOWN_NS: u64 = 6_500_000_000
+priv const VICTORY_NS: u64 = 8_500_000_000
+priv const RUNNER_UP_NS: u64 = 3_000_000_000
+priv const POSTER_NS: u64 = 4_000_000_000
+
+/// Race time that plays at real speed.
+@derive(Copy, Eq, Show)
+priv struct Window { from_ns: u64, to_ns: u64 }
+
+/// The stretches to show in real time, in order and without overlaps: the opening, each agent's
+/// first failed check, and every pass.
+priv fn windows_of(entries: Vec<Entry>, count: u64) -> Vec<Window> {
+    let all: Vec<Window> = [Window { from_ns: 0, to_ns: intro_length(count) + AFTER_BELL_NS }]
+    let has_fallen: Vec<bool> = Vec.filled(count, false)
+    let has_passed: Vec<bool> = Vec.filled(count, false)
+    for e in entries {
+        if e.what is .Happened { ev } && ev is .Checked { slot, end, .. } {
+            let long: u64 = match end {
+                .Passed => if has_passed[slot] { 0 } else if has_passed.any({ p => p }) { RUNNER_UP_NS } else { VICTORY_NS },
+                .Failed { .. } | .TimedOut => if has_fallen[slot] { 0 } else { KNOCKDOWN_NS },
+                _ => 0,
+            }
+            if long == 0 { continue }
+            if end is .Passed { has_passed[slot] = true } else { has_fallen[slot] = true }
+            let from = e.at_ns.saturating_sub(BEFORE_RESULT_NS)
+            let last = all.len() - 1
+            if from <= all[last].to_ns {
+                all[last].to_ns = std.num.max(all[last].to_ns, e.at_ns + long)
+            } else {
+                all.push(Window { from_ns: from, to_ns: e.at_ns + long })
+            }
+        }
+    }
+    all
+}
+
+/// The race time of every frame when the time between `windows` runs `speed` times faster, and how
+/// many of those frames lie between them.
+priv fn walk(entries: Vec<Entry>, windows: Vec<Window>, end: u64, speed: f64) -> (Vec<u64>, u64) {
+    let frame_ns = SHOW_FRAME_MS * NS_PER_MS
+    let stride = (frame_ns.to_f64() * speed).to_u64()
+    let times: Vec<u64> = []
+    let between = 0u64
+    let now = 0u64
+    let w = 0u64
+    let next = 0u64
+    while now <= end {
+        times.push(now)
+        while w < windows.len() && now >= windows[w].to_ns { w += 1 }
+        if w < windows.len() && now >= windows[w].from_ns {
+            now += frame_ns
+            continue
+        }
+        between += 1
+        while next < entries.len() && entries[next].at_ns <= now { next += 1 }
+        let to = now + stride
+        // Nothing until the next entry: jump to just before it.
+        if next < entries.len() && entries[next].at_ns > to + MAX_IDLE_NS { to = entries[next].at_ns - MAX_IDLE_NS }
+        now = if w < windows.len() { std.num.min(to, windows[w].from_ns) } else { to }
+    }
+    (times, between)
+}
+
+/// Plans the frames of a show. The last ones all show the end of the race, for the poster.
+pub fn plan_show(entries: Vec<Entry>, count: u64) -> Schedule {
+    let windows = windows_of(entries, count)
+    let end = std.num.max(last_highlight(entries), windows[windows.len() - 1].to_ns)
+    let fixed_ms = POSTER_NS / NS_PER_MS
+    for w in windows { fixed_ms += (w.to_ns - w.from_ns) / NS_PER_MS }
+    let room = std.num.max(SHOW_TARGET_MS.saturating_sub(fixed_ms), SHOW_BETWEEN_MS)
+    let speed = std.f64.max(walk(entries, windows, end, 1.0).1.to_f64() * SHOW_FRAME_MS.to_f64() / room.to_f64(), 1.0)
+    let times = walk(entries, windows, end, speed).0
+    let poster = times.len()
+    let last = times[poster - 1]
+    for _ in 0..POSTER_NS / NS_PER_MS / SHOW_FRAME_MS { times.push(last) }
+    Schedule { times, speed, frame_ms: SHOW_FRAME_MS, poster: .Some(poster) }
+}

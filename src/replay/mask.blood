@@ -8,14 +8,23 @@ priv struct Line { bytes: Vec<u8>, cells: Vec<(u64, u64)> }
 /// One byte per cell in `[from, to)` of `row`: the character itself when it's plain ASCII, else 1.
 priv fn add_cells(mut l: Line, g: terminal.Grid, row: u64, from: u64, to: u64) {
     for col in from..to {
-        let text = terminal.cell_text(g, col, row)
-        let bytes = std.bytes.of_str(text)
-        l.bytes.push(if bytes.len() == 1 { bytes[0] } else { 1 })
+        let a = g.next_a.get(row * g.cols + col)
+        let glyph = terminal.unpack_glyph(a)
+        l.bytes.push(if glyph < 128 && terminal.unpack_width(a) == 1 { glyph.to_u8() } else { 1 })
         l.cells.push((col, row))
     }
 }
 
-priv fn is_blank_at(g: terminal.Grid, col: u64, row: u64) -> bool { terminal.cell_text(g, col, row).trim().is_empty() }
+priv fn is_blank_at(g: terminal.Grid, col: u64, row: u64) -> bool {
+    let a = g.next_a.get(row * g.cols + col)
+    terminal.unpack_width(a) == 0 || terminal.unpack_glyph(a) <= 0x20
+}
+
+/// Whether a line has no letters at all, like most rows of the ring, and so nothing to hide.
+priv fn is_wordless(b: [u8]) -> bool {
+    for i: u64 in 0..b.len() { if b[i] > ' ' { return false } }
+    true
+}
 
 /// The lines to search in one area: every row, and also runs of rows that reach the right edge
 /// joined into one, because long text wraps there.
@@ -35,8 +44,26 @@ priv fn lines_of(g: terminal.Grid, x: u64, y: u64, w: u64, h: u64) -> Vec<Line> 
     lines
 }
 
+/// The areas of a show that hold separate text: every row, and each agent's words by themselves.
+priv fn show_areas_of(a: Arena, g: terminal.Grid) -> Vec<(u64, u64, u64, u64)> {
+    let areas: Vec<(u64, u64, u64, u64)> = [(0, row, g.cols, 1) for row: u64 in 0..g.rows]
+    let count = a.panes.len()
+    if a.view.scene(g.cols, g.rows, count) is .Corner { at } {
+        let body = at.panel.body
+        areas.push((body.x.to_u64(), body.y.to_u64(), body.w.to_u64(), body.h.to_u64()))
+        return areas
+    }
+    let l = RingLayout.of(g.cols, g.rows)
+    for slot in 0..count {
+        let x = slot * l.cols / count
+        areas.push((x, l.strips, (slot + 1) * l.cols / count - x, l.strip_rows))
+    }
+    areas
+}
+
 /// The areas of the screen that hold separate text: each agent's terminal, then everything else.
-priv fn areas_of(a: Arena) -> Vec<(u64, u64, u64, u64)> {
+priv fn areas_of(a: Arena, g: terminal.Grid) -> Vec<(u64, u64, u64, u64)> {
+    if a.view.is_show { return show_areas_of(a, g) }
     let areas: Vec<(u64, u64, u64, u64)> = []
     if is_too_small(a.cols, a.rows) { return areas }
     let l = a.view.layout(a.cols, a.rows, a.panes.len())
@@ -118,7 +145,7 @@ priv fn unwrapped_lines_of(g: terminal.Grid, x: u64, y: u64, w: u64, h: u64) -> 
 
 /// Calls `on_hidden` for every finding on screen, with the text it covers and its cells.
 priv fn each_secret(a: Arena, g: terminal.Grid, known: Known, on_hidden: |SecretKind, [u8], [(u64, u64)]|) {
-    for area in areas_of(a) {
+    for area in areas_of(a, g) {
         let (x, y, w, h) = area
         let lines = lines_of(g, x, y, w, h)
         for l in lines { each_in_line(l, known, on_hidden) }
@@ -131,6 +158,7 @@ priv fn each_secret(a: Arena, g: terminal.Grid, known: Known, on_hidden: |Secret
 }
 
 priv fn each_in_line(l: Line, known: Known, on_hidden: |SecretKind, [u8], [(u64, u64)]|) {
+    if is_wordless(l.bytes) { return }
     for found in find_secrets(l.bytes, known) {
         on_hidden(found.kind, l.bytes[found.from..found.to], l.cells[found.from..found.to])
     }

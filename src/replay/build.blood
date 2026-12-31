@@ -1,7 +1,7 @@
 /// Makes the replay page from a race's record and recording.
 namespace bloodsport
 
-pub const HOME_PAGE: str = "https://github.com/krishpranav/bloodsport"
+pub const HOME_PAGE: str = "https://$HOME_NAME"
 
 /// A finished replay and what to tell the user about it.
 pub struct Replay {
@@ -34,9 +34,9 @@ priv fn mask_text(line: str, known: Known) -> str {
 
 /// First pass: plays the race once to learn every secret that ever shows, so that the second pass
 /// can also hide it while it's still being typed or half scrolled away.
-priv fn learn_all(record: RaceRecord, data: [u8], times: Vec<u64>, mut known: Known) -> Map<str, SecretKind> fails { BadInput } {
+priv fn learn_all(record: RaceRecord, data: [u8], plan: Schedule, mut known: Known) -> Map<str, SecretKind> fails { BadInput } {
     let found: Map<str, SecretKind> = Map.new()
-    play_frames(record, read_recording(data, record.fighters.len())?, times, { mut a, mut g, _ => learn_screen(a, g, mut known, mut found) })
+    play_frames(record, read_recording(data, record.fighters.len())?, plan, .Terminals, { mut a, mut g, _ => learn_screen(a, g, mut known, mut found) })
     found
 }
 
@@ -77,12 +77,12 @@ priv fn cards_of(record: RaceRecord) -> Vec<AgentCard> {
 }
 
 /// When each check result shows, as `[milliseconds, slot]`.
-priv fn marks_json(entries: Vec<Entry>, times: Vec<u64>) -> str {
+priv fn marks_json(entries: Vec<Entry>, plan: Schedule) -> str {
     let marks: Vec<str> = []
     for e in entries {
         if e.what is .Happened { ev } && ev is .Checked { slot, end, .. } && end is .Passed | .Failed { .. } | .TimedOut {
-            let frame = times.find_index({ t => t >= e.at_ns }) ?? times.len() - 1
-            marks.push("[${frame * REPLAY_FRAME_MS},$slot]")
+            let frame = plan.times.find_index({ t => t >= e.at_ns }) ?? plan.times.len() - 1
+            marks.push("[${frame * plan.frame_ms},$slot]")
         }
     }
     "[${std.text.join(marks, ",")}]"
@@ -92,32 +92,32 @@ priv const ATTRS_JSON: str = "{\"bold\":1,\"dim\":2,\"italic\":4,\"underline\":8
 
 /// Builds the replay of `record` from its recording `data`, hiding what `known` holds and whatever
 /// else looks like a secret.
-pub fn build_replay(record: RaceRecord, data: [u8], move known: Known) -> Replay fails { BadInput } {
+pub fn build_replay(record: RaceRecord, data: [u8], move known: Known, look: Look) -> Replay fails { BadInput } {
     let entries = read_recording(data, record.fighters.len())?
     if entries.len() == 0 { fail BadInput { why: "race ${record.id} has nothing recorded" } }
-    let plan = plan_frames(entries)
-    let marks = marks_json(entries, plan.times)
-    let found = learn_all(record, data, plan.times, mut known)?
+    let plan = if look is .Show { plan_show(entries, record.fighters.len()) } else { plan_frames(entries) }
+    let marks = marks_json(entries, plan)
+    let found = learn_all(record, data, plan, mut known)?
     let writer = FrameWriter.new()
     let at_ms = 0u64
-    play_frames(record, move entries, plan.times, { mut a, mut g, _ =>
+    play_frames(record, move entries, plan, look, { mut a, mut g, _ =>
         mask_screen(a, mut g, known)
         writer.add(g, at_ms)
-        at_ms += REPLAY_FRAME_MS
+        at_ms += plan.frame_ms
     })
     let task = mask_text(record.task, known)
     let title = "Bloodsport: ${std.text.join([f.agent.clone() for f in record.fighters], " vs ")}"
     let check: Option<str> = match record.check { .Some(c) => .Some(mask_text(c, known)), .None => .None }
     let head = std.text.join([
         "{\"title\":${std.json.encode(title)}", "\"task\":${std.json.encode(task)}", "\"check\":${std.json.encode(check)}",
-        "\"winner\":${std.json.encode(record.winner)}", "\"home\":${std.json.encode(HOME_PAGE)}", "\"speed\":${plan.speed}",
+        "\"winner\":${std.json.encode(record.winner)}", "\"home\":${std.json.encode(HOME_PAGE)}", "\"speed\":${plan.speed}", "\"show\":${look is .Show}",
         "\"attrs\":$ATTRS_JSON", "\"agents\":${std.json.encode(cards_of(record))}", "\"marks\":$marks",
-        "\"styles\":${writer.styles_json()}", "\"frames\":[\n",
+        "\"styles\":${writer.styles_json()}", "\"colors\":${writer.colors_json()}", "\"frames\":[\n",
     ], ",")
     let body = std.text.from_utf8_lossy(writer.json.view_of())
     Replay {
         page: player_page(title, "$head$body\n]}"),
-        length_ms: (plan.times.len() - 1) * REPLAY_FRAME_MS,
+        length_ms: (plan.times.len() - 1) * plan.frame_ms,
         hidden: count_kinds(found),
     }
 }

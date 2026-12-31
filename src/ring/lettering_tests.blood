@@ -39,3 +39,23 @@ test "lower case is drawn as capitals" {
     b.big("KO", 10, 1, 1, look)
     assert a.px == b.px
 }
+
+test "the knockout's letters stand clear of the winner, wherever that is" {
+    for w: i64 in [100i64, 118, 160, 200, 240] {
+        let most = big_scale("KO!", w * 3 / 5, 7)
+        let clear = w / 12
+        for champion in clear..w - clear {
+            let at = knockout_spots(champion, clear, w, most)
+            let k_end = at.k + big_width("K", at.scale)
+            let o_end = at.o + big_width("O!", at.scale)
+            assert at.k >= 1 && k_end < at.o && o_end < w
+            assert at.scale >= most - 1
+            // No letter is behind the winner.
+            assert k_end <= champion - clear || at.k >= champion + clear
+            assert o_end <= champion - clear || at.o >= champion + clear
+        }
+    }
+    // In the middle of the ring, the winner stands between the letters.
+    let at = knockout_spots(80, 13, 160, 6)
+    assert at.scale == 6 && at.k < 80 - 13 && at.o == 80 + 13
+}

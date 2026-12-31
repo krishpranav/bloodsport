@@ -85,6 +85,27 @@ pub fn Canvas.big(mut c: Canvas, s: str, cx: i64, y: i64, scale: i64, look: Lett
     }
 }
 
+/// Where the letters of a knockout go, and how large they are.
+@derive(Copy, Eq, Show)
+pub struct KnockoutSpots { pub scale: i64, pub k: i64, pub o: i64 }
+
+/// Places the "K" and the "O!" so that neither is behind a winner who takes up `clear` pixels each
+/// way from `champion`: around the winner, or both on the side with room when a rope is near.
+pub fn knockout_spots(champion: i64, clear: i64, w: i64, most: i64) -> KnockoutSpots {
+    let from = champion - clear
+    let to = champion + clear
+    let scale = std.num.max(most, 1)
+    loop {
+        let k = big_width("K", scale)
+        let o = big_width("O!", scale)
+        let both = k + scale + o
+        if from - k > 0 && to + o < w { return KnockoutSpots { scale, k: from - k, o: to } }
+        if to + both < w { return KnockoutSpots { scale, k: to, o: to + k + scale } }
+        if from - both > 0 || scale == 1 { return KnockoutSpots { scale, k: from - both, o: from - o } }
+        scale -= 1
+    }
+}
+
 priv fn draw_letter(mut c: Canvas, rows: Vec<str>, x: i64, y: i64, scale: i64, look: Lettering, is_edge: bool) {
     for r: u64 in 0..rows.len() {
         let ink = mix(look.top, look.bottom, r.to_u32() * FULL / 4)

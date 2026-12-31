@@ -5,8 +5,8 @@ priv fn ring_at(cols: u64, rows: u64, race: Race, view: View, now_ns: u64) -> te
     let g = terminal.new_grid(cols, rows)
     let panes = sample_panes(race.fighters.len(), view.layout(cols, rows, race.fighters.len()))
     let ring = Ring.new(race)
-    ring.fight.follow(race, now_ns)
-    draw_ring(mut g, race, mut panes, view, mut ring, now_ns)
+    ring.fight.follow(race, Beat.live(now_ns))
+    draw_ring(mut g, race, mut panes, view, mut ring, Beat.live(now_ns))
     g
 }
 
@@ -33,7 +33,7 @@ test "a full scoreboard keeps the failed check and the warning, and drops the co
     race.fighters[1].verdict = .Failed { code: 1 }
     for want in [(120u64, "● needs you  ✗ failed (1)  edited 2 tests"), (80, "● needs you  ✗ failed (1)")] {
         let g = terminal.new_grid(want.0, 24)
-        draw_hud(mut g, race, 0, Fight.new(["claude", "codex"]), 134_300 * NS_PER_MS)
+        draw_hud(mut g, race, 0, Fight.new(["claude", "codex"]), Beat.live(134_300 * NS_PER_MS))
         assert text_row(g, 1).ends_with(want.1)
     }
 }
@@ -80,9 +80,9 @@ test "the board keeps a result to itself until the punch lands" {
     b.race.fighters[0].saw_output(10, ms(60_000))
     b.check(0, 63_000, 100, .Failed { code: 2 })
     let g = terminal.new_grid(140, 42)
-    draw_hud(mut g, b.race, 0, b.fight, ms(63_200))
+    draw_hud(mut g, b.race, 0, b.fight, Beat.live(ms(63_200)))
     assert text_row(g, 1).contains("checking") && !text_row(g, 1).contains("failed") && !text_row(g, 1).contains("knockdown")
-    draw_hud(mut g, b.race, 0, b.fight, b.fight.sides[0].told_ns)
+    draw_hud(mut g, b.race, 0, b.fight, Beat.live(b.fight.sides[0].told_ns))
     assert text_row(g, 1).contains("✗ failed (2)") && b.fight.sides[0].told_ns >= ms(63_000) + SWING_NS
 }
 
@@ -95,9 +95,9 @@ test "the result card is on the other side of the winner, inside the ring" {
         let panes = sample_panes(2, View {}.layout(140, 42, 2))
         let ring = Ring.new(b.race)
         ring.fight = b.fight
-        draw_ring(mut g, b.race, mut panes, ring_view(), mut ring, ms(66_000))
+        draw_ring(mut g, b.race, mut panes, ring_view(), mut ring, Beat.live(ms(66_000)))
         assert !text_row(g, 3).contains("WINS")
-        draw_ring(mut g, b.race, mut panes, ring_view(), mut ring, ms(69_000))
+        draw_ring(mut g, b.race, mut panes, ring_view(), mut ring, Beat.live(ms(69_000)))
         let title = text_row(g, 3)
         assert title.contains(if winner == 0 { "CLAUDE WINS" } else { "CODEX WINS" })
         let at = title.find("WINS") ?? 0
@@ -113,11 +113,11 @@ test "the intro shows the task, then both names and what is known about them" {
     let ring = Ring.new(race)
     ring.forms = [Form { record: "7 wins in 10 races", pace: "usually done in 3 min 4 s" }, Form { record: "first race here", pace: "" }]
     ring.open_with_intro()
-    draw_ring(mut g, race, mut panes, ring_view(), mut ring, ms(1700))
+    draw_ring(mut g, race, mut panes, ring_view(), mut ring, Beat.live(ms(1700)))
     assert whole_text(g).contains("fix the login bug") && whole_text(g).contains("first to pass npm test wins")
-    draw_ring(mut g, race, mut panes, ring_view(), mut ring, ms(4000))
+    draw_ring(mut g, race, mut panes, ring_view(), mut ring, Beat.live(ms(4000)))
     assert whole_text(g).contains("7 wins in 10 races") && whole_text(g).contains("usually done in 3 min 4 s") && whole_text(g).contains("first race here")
-    draw_ring(mut g, race, mut panes, ring_view(), mut ring, ms(5100))
+    draw_ring(mut g, race, mut panes, ring_view(), mut ring, Beat.live(ms(5100)))
     assert !ring.is_intro(ms(5100)) && whole_text(g).contains("ROUND 1")
 }
 
@@ -132,4 +132,23 @@ test "form comes from the user's own races" {
     let table: Vec<AgentStats> = [AgentStats { agent: "claude", races: 10, wins: 7, passes: 8, median_ms: .Some(184_000), tests_edited: 0 }]
     assert form_of("claude-2", table) == Form { record: "7 wins in 10 races", pace: "usually done in 3 min 4 s" }
     assert form_of("codex", table) == Form { record: "first race here", pace: "" }
+}
+
+test "the task's red cloth flashes with the rest of the ring" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.check(1, 20_000, 2000, .Passed)
+    let ring = Ring.new(b.race)
+    ring.fight = b.fight
+    let panes = sample_panes(2, ring_view().layout(120, 40, 2))
+    let flashes = 0u64
+    for at: u64 in 22_000..24_000 {
+        if ring.fight.flash_at(ms(at)) == 0 { continue }
+        let g = terminal.new_grid(120, 40)
+        draw_ring(mut g, b.race, mut panes, ring_view(), mut ring, Beat.live(ms(at)))
+        let row = RingLayout.of(120, 40).desk - 1
+        let back = terminal.unpack_bg_raw(g.next_b.get(row * 120 + 60))
+        assert back == terminal.unpack_bg_raw(g.next_b.get(row * 120 + 25))
+        flashes += 1
+    }
+    assert flashes > 20
 }

@@ -1,0 +1,16 @@
+/// The show's two clocks. Live they are the same. A replay skips quiet stretches of the race, so the
+/// race's clock runs ahead there while the fighters still move at their own speed.
+namespace bloodsport
+
+@derive(Copy, Eq, Show)
+pub struct Beat {
+    /// Time since the race began: what every clock on screen shows and every status goes by.
+    pub race_ns: u64,
+    /// Time since the show began: what everything that moves goes by.
+    pub show_ns: u64,
+}
+
+pub fn Beat.live(now_ns: u64) -> Beat { Beat { race_ns: now_ns, show_ns: now_ns } }
+
+/// When something that happened at `race_ns` happened in the show.
+pub fn Beat.show_of(b: Beat, race_ns: u64) -> u64 { b.show_ns.saturating_sub(b.race_ns.saturating_sub(race_ns)) }

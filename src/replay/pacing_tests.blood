@@ -1,0 +1,78 @@
+namespace bloodsport
+
+priv fn worked(mut entries: Vec<Entry>, from_s: u64, to_s: u64) {
+    for i: u64 in from_s * 2..to_s * 2 {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("work ")
+        entries.push(Entry { at_ns: i * NS_PER_SEC / 2, what: .Happened { ev: .Output { slot: i % 2, bytes } } })
+    }
+}
+
+priv fn result(at_s: u64, slot: u64, end: CheckEnd) -> Entry {
+    Entry { at_ns: at_s * NS_PER_SEC, what: .Happened { ev: .Checked { slot, stat: DiffStat { tree: "t", files: 2, added: 30 }, end: end.clone(), left: "t" } } }
+}
+
+/// How much of `plan` lies between two race times, in milliseconds of show.
+priv fn shown_ms(plan: Schedule, from_ns: u64, to_ns: u64) -> u64 { plan.times.filter({ t => t >= from_ns && t < to_ns }).len() * plan.frame_ms }
+
+/// Twelve minutes of work: a failed check after four, a pass after ten, and a second pass at the end.
+priv fn long_race() -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    worked(mut entries, 0, 240)
+    entries.push(result(240, 0, .Failed { code: 1 }))
+    worked(mut entries, 241, 600)
+    entries.push(result(600, 1, .Passed))
+    worked(mut entries, 601, 720)
+    entries.push(result(720, 0, .Passed))
+    entries
+}
+
+test "a long race becomes a show of about 45 seconds" {
+    let plan = plan_show(long_race(), 2)
+    let length = plan.times.len() * plan.frame_ms
+    assert length > 40_000 && length < 52_000 && plan.speed > 20.0
+    for i: u64 in 1..plan.times.len() { assert plan.times[i] >= plan.times[i - 1] }
+}
+
+test "results play in real time" {
+    let plan = plan_show(long_race(), 2)
+    let sec = NS_PER_SEC
+    // The knockdown, the knockout and the runner-up: as many seconds of show as of race.
+    assert shown_ms(plan, 240 * sec, 246 * sec) == 6000
+    assert shown_ms(plan, 600 * sec, 608 * sec) == 8000
+    assert shown_ms(plan, 720 * sec, 723 * sec) >= 2960
+    // And so does the opening, so the intro doesn't hide a rushed start.
+    assert shown_ms(plan, 0, 7 * sec) == 7000
+    // Four minutes in between don't.
+    assert shown_ms(plan, 250 * sec, 590 * sec) < 12_000
+}
+
+test "a short race isn't slowed down, and waiting is cut" {
+    let short: Vec<Entry> = []
+    worked(mut short, 0, 12)
+    short.push(result(12, 0, .Passed))
+    let plan = plan_show(short, 2)
+    assert plan.speed == 1.0
+    assert plan.times.len() * plan.frame_ms < 26_000
+    let quiet: Vec<Entry> = []
+    worked(mut quiet, 0, 2)
+    quiet.push(result(3600, 0, .Passed))
+    assert plan_show(quiet, 2).times.len() * SHOW_FRAME_MS < 24_000
+}
+
+test "many failed checks don't stretch the show" {
+    let entries: Vec<Entry> = []
+    for n: u64 in 0..40 {
+        worked(mut entries, n * 20, n * 20 + 19)
+        entries.push(result(n * 20 + 19, n % 4, .Failed { code: 1 }))
+    }
+    let plan = plan_show(entries, 4)
+    assert plan.times.len() * plan.frame_ms < 60_000
+}
+
+test "the poster comes after the race's last moment and never moves the clock" {
+    let plan = plan_show(long_race(), 2)
+    let .Some(from) = plan.poster else { assert false; return }
+    assert (plan.times.len() - from) * plan.frame_ms == 4000
+    for i in from..plan.times.len() { assert plan.times[i] == plan.times[from - 1] }
+}

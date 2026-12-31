@@ -1,0 +1,103 @@
+/// The picture a replay ends on: who won, over whom, on what task. It is made to be shared alone.
+namespace bloodsport
+
+/// Picture rows behind the title and behind the words below.
+priv const TITLE_ROWS: u64 = 7
+priv const WORDS_ROWS: u64 = 7
+/// The picture the figures were sized for, in pixels.
+priv const POSTER_W: f64 = 160.0
+priv const POSTER_H: f64 = 90.0
+
+/// "Claude", "Claude and Kimi" or "Claude, Kimi and Codex".
+priv fn names_text(names: Vec<str>) -> str {
+    let out = ""
+    for i: u64 in 0..names.len() {
+        if i > 0 { out.push(if i + 1 == names.len() { " and " } else { ", " }) }
+        out.push(names[i])
+    }
+    out
+}
+
+/// The result in one line: whom it beat, how fast, with how much work, and what proves it.
+pub fn result_line(race: Race, fight: Fight, winner: u64) -> str {
+    let f = race.fighters[winner]
+    let rivals: Vec<str> = [fight.sides[i].name.clone() for i: u64 in 0..fight.sides.len() if i != winner]
+    let time = duration_text(f.finish_ns ?? 0)
+    let parts: Vec<str> = [if rivals.is_empty() { "done in $time" } else { "beat ${names_text(rivals)} in $time" }]
+    if f.stat.files > 0 { parts.push(work_text(f.stat)) }
+    if race.check is .Some(c) { parts.push("$c passed") }
+    std.text.join(parts, "   ")
+}
+
+/// Rays in the winner's colours, turning slowly around the middle.
+priv fn draw_glory(mut c: Canvas, leather: Ramp, t: f64) {
+    let far = c.w.to_f64() * 0.75
+    for y: i64 in 0..c.h {
+        for x: i64 in 0..c.w {
+            let dx = (x - c.w / 2).to_f64()
+            let dy = (y - c.h / 2).to_f64()
+            let is_bright = wave(turn_of(dx, dy) * 22.0 + t * 0.1) > 0.0
+            let color = if is_bright { mix(leather.base, leather.dark, 70) } else { mix(leather.base, leather.dark, 170) }
+            c.put(x, y, mix(color, 0x1A060C, strength((dx * dx + dy * dy) / (far * far))))
+        }
+    }
+}
+
+/// `size` in the steps figures are drawn at.
+priv fn quarter(size: f64) -> f64 { std.f64.max(nearest(size * 4.0).to_f64() / 4.0, 0.5) }
+
+/// The winner's uppercut, and everyone it beat on the way down.
+priv fn draw_finish(mut c: Canvas, fight: Fight, winner: u64, t: f64) {
+    let size = std.f64.min(c.w.to_f64() / POSTER_W, c.h.to_f64() / POSTER_H)
+    let count = fight.sides.len()
+    let is_left = winner % 2 == 1
+    let dir: f64 = if is_left { -1.0 } else { 1.0 }
+    // The boots are behind the words, so the figures can be larger.
+    let floor = c.h - WORDS_ROWS.to_i64() * 2 + nearest(5.0 * size)
+    let place = 0u64
+    for slot: u64 in 0..count {
+        if slot == winner { continue }
+        let side = fight.sides[slot]
+        let x = c.w / 2 + nearest(dir * size * (if count > 2 { 15.0 + 21.0 * place.to_f64() } else { 22.0 }))
+        let rig = Rig { x, y: floor, is_left: !is_left, scale: quarter(size * (if count > 2 { 0.95 } else { 1.15 })), time: t }
+        draw_boxer(mut c, rig, side.who, Act { pose: Stance.Hurt.pose(), face: .Out, bruises: 2 })
+        place += 1
+    }
+    let x = c.w / 2 - nearest(dir * size * (if count > 2 { 26.0 } else if count == 2 { 20.0 } else { 0.0 }))
+    // Raised arms and a fighter that floats need more room above.
+    let drop = if count == 1 { 7.0 } else if fight.sides[winner].who.body is .Antigravity { 10.0 } else { 0.0 }
+    let rig = Rig { x, y: floor + nearest(drop * size), is_left, scale: quarter(size * 1.25), time: t }
+    draw_boxer(mut c, rig, fight.sides[winner].who, Act { pose: if count > 1 { Stance.Upper.pose() } else { Stance.Win.pose() }, face: .Glad })
+    if count > 1 { draw_burst(mut c, c.w / 2 + nearest(dir * size * (if count > 2 { 3.0 } else { 9.0 })), floor - nearest(43.0 * size), 8.0 * size, 0.1) }
+}
+
+/// Fills the screen with the poster for `winner`. `t` is in seconds.
+pub fn draw_poster(mut g: terminal.Grid, mut c: Canvas, race: Race, fight: Fight, winner: u64, t: f64) {
+    let cols = g.cols
+    let rows = g.rows
+    c.fit(cols, rows * 2)
+    draw_glory(mut c, Corner.of_slot(winner).leather(), t)
+    draw_finish(mut c, fight, winner, t)
+    c.shade(0, 0, c.w, TITLE_ROWS.to_i64() * 2, BOARD, 236)
+    c.fill(0, c.h - WORDS_ROWS.to_i64() * 2, c.w, WORDS_ROWS.to_i64() * 2, BOARD)
+    let title = "${fight.sides[winner].name} wins"
+    let scale = std.num.max(big_scale(title, c.w - 8, 2), 1)
+    c.big(title, c.w / 2, (TITLE_ROWS.to_i64() * 2 - LETTER_H * scale) / 2, scale, Lettering { top: 0xFFFFFF, bottom: 0xFFC9A8 })
+    c.show(mut g, 0, 0, 0, 0)
+    let top = rows - WORDS_ROWS
+    put_middle(mut g, 2, cols - 4, top + 1, "“${race.task}”", ink_bold(0xFFFFFF, BOARD))
+    put_middle(mut g, 2, cols - 4, top + 3, result_line(race, fight, winner), ink(BONE, BOARD))
+    draw_caption(mut g, rows - 1)
+}
+
+/// Where Bloodsport lives, as people type it.
+pub const HOME_NAME: str = "github.com/krishpranav/bloodsport"
+
+/// The last row of a replay: what this is and where to get it.
+pub fn draw_caption(mut g: terminal.Grid, y: u64) {
+    let cols = g.cols
+    terminal.clear_rect(mut g, terminal.rect(0, y, cols, 1), ink(CHALK, DESK))
+    let at = put_text(mut g, 1, y, cols - 2, "BLOODSPORT", ink_bold(0xFF5C5C, DESK))
+    let end = put_text(mut g, at + 2, y, cols - at - 4, "coding agents fight over one task", ink(CHALK, DESK))
+    let _ = put_right(mut g, end + 2, cols - 1, y, HOME_NAME, ink(BONE, DESK))
+}
