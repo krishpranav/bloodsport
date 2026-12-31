@@ -100,8 +100,19 @@ pub fn check_terminal() needs { std.sys.Stdio } fails { BadInput } {
     }
 }
 
+/// How each agent did in the user's earlier races, or nothing when that can't be read: the show goes
+/// on without it, and doesn't guess.
+priv fn past_forms(agents: Vec<Agent>) -> Vec<Form> needs { std.sys.Env, std.sys.Fs } {
+    let text = try {
+        let path = history_path()?
+        if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+    } catch { _ => return [] }
+    let table = tally(read_history(text))
+    [form_of(a.label, table) for a in agents]
+}
+
 /// Runs `p` in `repo` from first worktree to saved results, and returns the final record.
-pub fn hold_race(repo: Repo, p: Plan) -> RaceRecord
+pub fn hold_race(repo: Repo, p: Plan, move staging: Staging) -> RaceRecord
 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup }
 fails { BadInput, GitError, std.sys.IoError } {
     let id = new_race_id(repo.root)
@@ -114,7 +125,7 @@ fails { BadInput, GitError, std.sys.IoError } {
         std.sys.Stdio.write_out("  Running setup in ${plural(race.fighters.len(), "worktree", "worktrees")}...\n")?
         run_setup(race, command)?
     }
-    let end = run_race(move race, "$dir/recording")?
+    let end = run_race(move race, move staging, "$dir/recording")?
     let (saved, problems) = save_all(mut end.race)
     let record = record_of(end.race, saved, end.kept, true)
     write_record(repo.root, record)?
@@ -123,7 +134,7 @@ fails { BadInput, GitError, std.sys.IoError } {
 }
 
 /// Runs the whole `race` command and returns its exit code.
-pub fn race_command(p: Plan, is_sure: bool) -> u8
+pub fn race_command(p: Plan, is_sure: bool, move staging: Staging) -> u8
 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup }
 fails { BadInput, GitError, std.sys.IoError } {
     check_terminal()?
@@ -132,7 +143,8 @@ fails { BadInput, GitError, std.sys.IoError } {
         std.sys.Stdio.write_out(briefing(p, repo))?
         if !confirm("Start the race?")? { return 1 }
     }
-    let record = hold_race(repo, p)?
+    staging.forms = past_forms(p.agents)
+    let record = hold_race(repo, p, move staging)?
     if (try add_history(record)) is .Err(e) {
         std.sys.Stdio.eprintln("bloodsport: this race isn't in your stats, because ${e.path} couldn't be written: ${e.kind}")
     }

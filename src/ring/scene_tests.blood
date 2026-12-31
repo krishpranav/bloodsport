@@ -1,0 +1,135 @@
+namespace bloodsport
+
+/// `race` in the ring at `now_ns`, on a `cols` by `rows` screen.
+priv fn ring_at(cols: u64, rows: u64, race: Race, view: View, now_ns: u64) -> terminal.Grid {
+    let g = terminal.new_grid(cols, rows)
+    let panes = sample_panes(race.fighters.len(), view.layout(cols, rows, race.fighters.len()))
+    let ring = Ring.new(race)
+    ring.fight.follow(race, now_ns)
+    draw_ring(mut g, race, mut panes, view, mut ring, now_ns)
+    g
+}
+
+priv fn text_row(g: terminal.Grid, row: u64) -> str { text_of(g, row, 0, g.cols).trim_end() }
+
+/// Everything written on the screen.
+priv fn whole_text(g: terminal.Grid) -> str { std.text.join([text_of(g, r, 0, g.cols) for r: u64 in 0..g.rows], "\n") }
+
+priv fn ring_view() -> View { View { is_ring: true, can_ring: true } }
+
+test "the boards around the ring match cell for cell" {
+    let g = ring_at(120, 40, sample_race(.Some("npm test")), ring_view(), 134_300 * NS_PER_MS)
+    let lines: Vec<str> = [text_row(g, r) for r in [0u64, 1, 34, 35, 36, 37, 38, 39]]
+    assert lines[0] == " 1 CLAUDE                                               ROUND 1                                                 2 CODEX"
+    assert lines[1] == " ● needs you  +42 −7  3 files                           02:14.3       ● needs you  +1.2k −318  12 files  edited 2 tests"
+    let apron = "“fix the login bug so expired sessions send people back to where they were”"
+    assert lines[2].trim() == apron && lines[3].trim() == "● Codex edited 2 existing tests. That's a yellow card."
+    assert lines[4].starts_with("▌ agent 0") && lines[5].contains("▌ reading src/session.ts") && lines[6].starts_with("▌ + return redirect(next)")
+    assert lines[7] == "  enter  type   tab  next   t  terminals   d  diff   k  keep   q  quit"
+}
+
+test "a full scoreboard keeps the failed check and the warning, and drops the counts" {
+    let race = sample_race(.Some("npm test"))
+    race.fighters[1].verdict = .Failed { code: 1 }
+    for want in [(120u64, "● needs you  ✗ failed (1)  edited 2 tests"), (80, "● needs you  ✗ failed (1)")] {
+        let g = terminal.new_grid(want.0, 24)
+        draw_hud(mut g, race, ring_view(), Fight.new(["claude", "codex"]), 134_300 * NS_PER_MS)
+        assert text_row(g, 1).ends_with(want.1)
+    }
+}
+
+test "the ring's rows always add up, and the picture is never squeezed" {
+    for rows: u64 in RING_MIN_ROWS..120 {
+        for cols in [80u64, 100, 161, 240, 400] {
+            let l = RingLayout.of(cols, rows)
+            assert l.stage == 2 && l.stage_rows >= 19 && l.desk == 2 + l.stage_rows && l.strips == l.desk + 1
+            assert l.strips + l.strip_rows + 1 == rows && l.strip_rows >= 1
+        }
+    }
+    assert !ring_fits(79, 40) && !ring_fits(80, 23) && ring_fits(80, 24)
+}
+
+test "scoreboard cells never overlap each other or the clock" {
+    for cols: u64 in 80..260 {
+        for count: u64 in 1..5 {
+            let taken: Vec<u64> = Vec.filled(cols, 0u64)
+            for slot in 0..count {
+                let (x, width) = hud_cell(cols, slot, count)
+                assert width >= 16
+                for col in x..x + width { taken[col] += 1 }
+            }
+            for col in (cols - 14) / 2..(cols - 14) / 2 + 14 { taken[col] += 1 }
+            assert taken.all({ n => n <= 1 })
+        }
+    }
+}
+
+test "every number of agents draws at every size without leaving a cell unpainted" {
+    for count: u64 in 1..5 {
+        for size in [(80u64, 24u64), (100, 30), (131, 41), (200, 60)] {
+            let names: Vec<str> = ["claude:opus", "codex", "agy", "opencode"]
+            let b = bout_of([names[i].clone() for i in 0..count], .Some("npm test"))
+            let g = ring_at(size.0, size.1, b.race, ring_view(), ms(9000))
+            for y: u64 in 0..g.rows { for x: u64 in 0..g.cols { assert terminal.cell_style(g, x, y).bg != terminal.default_style().bg } }
+        }
+    }
+}
+
+test "the board keeps a result to itself until the punch lands" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.race.fighters[0].saw_output(10, ms(60_000))
+    b.check(0, 63_000, 100, .Failed { code: 2 })
+    let g = terminal.new_grid(140, 42)
+    draw_hud(mut g, b.race, ring_view(), b.fight, ms(63_200))
+    assert text_row(g, 1).contains("checking") && !text_row(g, 1).contains("failed") && !text_row(g, 1).contains("knockdown")
+    draw_hud(mut g, b.race, ring_view(), b.fight, b.fight.sides[0].told_ns)
+    assert text_row(g, 1).contains("✗ failed (2)") && b.fight.sides[0].told_ns >= ms(63_000) + SWING_NS
+}
+
+test "the result card is on the other side of the winner, inside the ring" {
+    for winner: u64 in 0..2 {
+        let b = bout_of(["claude", "codex"], .Some("npm test"))
+        b.race.fighters[winner].saw_output(10, ms(60_000))
+        b.check(winner, 63_000, 2000, .Passed)
+        let g = terminal.new_grid(140, 42)
+        let panes = sample_panes(2, View {}.layout(140, 42, 2))
+        let ring = Ring.new(b.race)
+        ring.fight = b.fight
+        draw_ring(mut g, b.race, mut panes, ring_view(), mut ring, ms(66_000))
+        assert !text_row(g, 3).contains("WINS")
+        draw_ring(mut g, b.race, mut panes, ring_view(), mut ring, ms(69_000))
+        let title = text_row(g, 3)
+        assert title.contains(if winner == 0 { "CLAUDE WINS" } else { "CODEX WINS" })
+        let at = title.find("WINS") ?? 0
+        assert if winner == 0 { at > 70 } else { at < 70 }
+        assert text_row(g, 0).contains("1st") && text_row(g, 0).contains("FINAL") && text_row(g, 1).contains("01:00.0")
+    }
+}
+
+test "the intro shows the task, then both names and what is known about them" {
+    let race = sample_race(.Some("npm test"))
+    let g = terminal.new_grid(120, 40)
+    let panes = sample_panes(2, View {}.layout(120, 40, 2))
+    let ring = Ring.new(race)
+    ring.forms = [Form { record: "7 wins in 10 races", pace: "usually done in 3 min 4 s" }, Form { record: "first race here", pace: "" }]
+    ring.open_with_intro()
+    draw_ring(mut g, race, mut panes, ring_view(), mut ring, ms(1700))
+    assert whole_text(g).contains("fix the login bug") && whole_text(g).contains("first to pass npm test wins")
+    draw_ring(mut g, race, mut panes, ring_view(), mut ring, ms(4000))
+    assert whole_text(g).contains("7 wins in 10 races") && whole_text(g).contains("usually done in 3 min 4 s") && whole_text(g).contains("first race here")
+    draw_ring(mut g, race, mut panes, ring_view(), mut ring, ms(5100))
+    assert !ring.is_intro(ms(5100)) && whole_text(g).contains("ROUND 1")
+}
+
+test "calm mode has no intro" {
+    let ring = Ring.new(sample_race(.None))
+    ring.is_calm = true
+    ring.open_with_intro()
+    assert !ring.is_intro(0) && ring.fight.cues.is_empty()
+}
+
+test "form comes from the user's own races" {
+    let table: Vec<AgentStats> = [AgentStats { agent: "claude", races: 10, wins: 7, passes: 8, median_ms: .Some(184_000), tests_edited: 0 }]
+    assert form_of("claude-2", table) == Form { record: "7 wins in 10 races", pace: "usually done in 3 min 4 s" }
+    assert form_of("codex", table) == Form { record: "first race here", pace: "" }
+}

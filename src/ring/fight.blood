@@ -34,6 +34,8 @@ pub struct Side {
     pub stat: DiffStat = DiffStat {},
     pub verdict: Verdict = .None,
     pub downs: u64 = 0,
+    /// When its last result is out: as the punch lands, and not before.
+    pub told_ns: u64 = 0,
     /// Nothing may cut in on this fighter's moves before this.
     pub free_ns: u64 = 0,
     /// Since when a resting fighter has been printing again.
@@ -60,6 +62,8 @@ pub enum Effect {
     Winner,
     /// The bell before round `number`.
     Bell { number: u64 },
+    /// The fight is on.
+    Go,
     /// Everyone is done and no check decides.
     Time,
 }
@@ -148,6 +152,9 @@ pub fn Fight.line_at(f: Fight, now_ns: u64) -> Option<Call> {
     let .Some(i) = best else { return .None }
     .Some(f.calls[i].clone())
 }
+
+/// Whether the winning punch has landed, so the result is out.
+pub fn Fight.is_won(f: Fight, now_ns: u64) -> bool { f.champion is .Some(slot) && now_ns >= f.sides[slot].told_ns }
 
 /// Brings the show up to date with `race` at `now_ns`. Call it after every event and every tick.
 pub fn Fight.follow(mut f: Fight, race: Race, now_ns: u64) {
@@ -254,6 +261,7 @@ priv fn Fight.fall(mut f: Fight, slot: u64, why: str, now_ns: u64) {
     let is_first = f.sides.all({ s => s.downs == 0 })
     f.sides[slot].downs += 1
     let landed = f.knock_down(slot, now_ns)
+    f.sides[slot].told_ns = landed
     let name = f.sides[slot].name.clone()
     f.call(landed, HEAVY, .Some(slot), "$why ${down_call(name, f.sides[slot].downs, is_first)}")
 }
@@ -272,6 +280,7 @@ priv fn Fight.pass(mut f: Fight, slot: u64, race: Race, now_ns: u64) {
 priv fn Fight.crown(mut f: Fight, slot: u64, race: Race, now_ns: u64) {
     f.champion = .Some(slot)
     let landed = f.knock_out(slot, now_ns)
+    f.sides[slot].told_ns = landed
     let name = f.sides[slot].name.clone()
     let time = duration_text(race.fighters[slot].finish_ns ?? 0)
     f.call(landed, FINAL, .Some(slot), "$name wins in $time. ${race.check ?? "The check"} passed.")

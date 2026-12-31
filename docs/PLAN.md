@@ -101,7 +101,7 @@ the winning check is the knockout.
 
 - [x] Drawing: pixel canvas, lettering, one skeleton, a character for each agent, the arena
 - [x] Fight director: turns race events into moves; the same race always gives the same fight
-- [ ] Live screen: the ring is the default view, and one key shows the full terminals
+- [x] Live screen: the ring is the default view, and one key shows the full terminals
 - [ ] Corner: answer an agent on its stool, and send a failed check's output back to it
 - [ ] More agents: Antigravity, Copilot, Kimi and Cursor
 - [ ] Replays, poster, demo and README show the ring

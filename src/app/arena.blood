@@ -37,12 +37,14 @@ pub struct Arena {
     /// Whose work is in the user's folder now.
     pub kept: Option<u64> = .None,
     pub is_over: bool = false,
+    pub ring: Ring,
 }
 
 /// An arena for `race` on a `cols` by `rows` screen, with one empty terminal per agent.
 pub fn Arena.new(move race: Race, cols: u64, rows: u64) -> Arena {
     let count = race.fighters.len()
-    let arena = Arena { race, panes: [], links: [], view: View {}, cols, rows }
+    let ring = Ring.new(race)
+    let arena = Arena { race, panes: [], links: [], view: View {}, cols, rows, ring }
     for slot in 0..count {
         let (w, h) = arena.pane_size(slot)
         arena.panes.push(Pane.new(w, h))
@@ -78,6 +80,9 @@ pub fn Arena.resize(mut a: Arena, cols: u64, rows: u64, now_ns: u64) {
     a.rows = rows
     fit_panes(mut a, now_ns)
 }
+
+/// Whether the ring is on screen now.
+pub fn Arena.shows_ring(a: Arena) -> bool { a.view.shows_ring(a.cols, a.rows) }
 
 /// Records that the agent at `slot` ended with `code`.
 pub fn Arena.agent_exited(mut a: Arena, slot: u64, code: u32) {
@@ -142,6 +147,7 @@ priv fn set_focus(mut a: Arena, slot: u64, now_ns: u64) {
 /// Feeds agent output to its terminal and answers any questions the agent asked it.
 priv fn on_output(mut a: Arena, slot: u64, bytes: [u8], now_ns: u64) {
     a.panes[slot].term.feed(bytes)
+    a.ring.is_unread[slot] = true
     let replies: Vec<vt.Event> = []
     a.panes[slot].term.drain_events(mut replies)
     for ev in replies {
@@ -180,6 +186,7 @@ pub fn Arena.on_event(mut a: Arena, move ev: Event, now_ns: u64) {
             a.say("$label: $why", now_ns)
         },
     }
+    follow_race(mut a, now_ns)
 }
 
 /// Starts whatever background work is due and returns it.
@@ -220,6 +227,17 @@ priv fn answer(mut a: Arena, is_yes: bool, now_ns: u64) {
     }
 }
 
+/// Switches between the ring and the agents' terminals, or says why there's no ring.
+priv fn toggle_ring(mut a: Arena, now_ns: u64) {
+    if !a.view.can_ring {
+        a.say("the ring needs a terminal with 256 colours or more", now_ns)
+    } else if !ring_fits(a.cols, a.rows) {
+        a.say("the ring needs a window of at least ${RING_MIN_COLS}x$RING_MIN_ROWS", now_ns)
+    } else {
+        a.view.is_ring = !a.view.is_ring
+    }
+}
+
 /// Carries out a command. While a diff is open, moving around moves the diff.
 pub fn Arena.run_command(mut a: Arena, cmd: Command, now_ns: u64) {
     if a.view.review.is_some() && run_review_command(mut a, cmd, now_ns) { return }
@@ -242,6 +260,7 @@ pub fn Arena.run_command(mut a: Arena, cmd: Command, now_ns: u64) {
             a.view.is_zoomed = !a.view.is_zoomed
             fit_panes(mut a, now_ns)
         },
+        .ToggleRing => toggle_ring(mut a, now_ns),
         .Scroll { rows } => a.panes[focus].term.scroll(.Delta(rows)),
         .ScrollPage { is_up } => a.panes[focus].term.scroll(if is_up { .PageUp } else { .PageDown }),
         .ScrollToEnd => a.panes[focus].term.scroll(.Bottom),
@@ -258,6 +277,11 @@ pub fn Arena.run_command(mut a: Arena, cmd: Command, now_ns: u64) {
 pub fn Arena.on_key(mut a: Arena, k: KeyPress, now_ns: u64) {
     if a.view.dialog.is_some() {
         a.run_command(dialog_command(k), now_ns)
+    } else if a.shows_ring() && a.ring.is_intro(now_ns) {
+        // Any key ends the intro, and the key to stop the race still does that too.
+        if k.kind == terminal.KEY_RELEASE { return }
+        a.ring.skip_intro(now_ns)
+        if watch_command(k) is .Quit { a.run_command(.Quit, now_ns) }
     } else if a.view.review.is_some() {
         a.run_command(review_command(k), now_ns)
     } else if !a.view.is_typing {
@@ -280,12 +304,23 @@ pub fn Arena.on_paste(mut a: Arena, text: str) {
     a.links[slot].outbox.push_bytes(a.panes[slot].term.encode_paste(text))
 }
 
+/// A click in the ring picks the fighter on that side; a second click is for typing to it.
+priv fn on_ring_click(mut a: Arena, col: u64, now_ns: u64) {
+    if a.ring.is_intro(now_ns) { a.ring.skip_intro(now_ns); return }
+    let slot = std.num.min(col * a.panes.len() / a.cols, a.panes.len() - 1)
+    if slot == a.view.focus { a.run_command(.StartTyping, now_ns) } else { set_focus(mut a, slot, now_ns) }
+}
+
 /// Handles one mouse event at a screen cell.
 pub fn Arena.on_mouse(mut a: Arena, kind: u8, button: u8, mods: u8, col: u64, row: u64, now_ns: u64) {
     if a.view.dialog.is_some() || is_too_small(a.cols, a.rows) { return }
     if a.view.review.is_some() {
         if kind == terminal.MOUSE_SCROLL_UP { a.run_command(.Scroll { rows: WHEEL_ROWS }, now_ns) }
         if kind == terminal.MOUSE_SCROLL_DOWN { a.run_command(.Scroll { rows: -WHEEL_ROWS }, now_ns) }
+        return
+    }
+    if a.shows_ring() {
+        if kind == terminal.MOUSE_PRESS { on_ring_click(mut a, col, now_ns) }
         return
     }
     let hit = a.view.layout(a.cols, a.rows, a.panes.len()).pane_at(col, row)
@@ -318,7 +353,21 @@ pub fn Arena.on_mouse(mut a: Arena, kind: u8, button: u8, mods: u8, col: u64, ro
     }
 }
 
+/// Brings the fight up to date. In the ring, the winner gets the focus, so the keys on the result
+/// card are about the winner's work.
+priv fn follow_race(mut a: Arena, now_ns: u64) {
+    a.ring.fight.follow(a.race, now_ns)
+    if a.ring.is_crowned || !a.ring.fight.is_won(now_ns) { return }
+    a.ring.is_crowned = true
+    if a.shows_ring() && a.ring.fight.champion is .Some(slot) { set_focus(mut a, slot, now_ns) }
+}
+
 /// Draws the arena onto `g`.
 pub fn Arena.draw(mut a: Arena, mut g: terminal.Grid, now_ns: u64) {
-    draw_race(mut g, a.race, mut a.panes, a.view, now_ns)
+    follow_race(mut a, now_ns)
+    if a.view.shows_ring(g.cols, g.rows) {
+        draw_ring(mut g, a.race, mut a.panes, a.view, mut a.ring, now_ns)
+    } else {
+        draw_race(mut g, a.race, mut a.panes, a.view, now_ns)
+    }
 }

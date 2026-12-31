@@ -35,13 +35,15 @@ pub fn Fight.draw(f: Fight, mut c: Canvas, s: Stage, now_ns: u64, is_calm: bool)
     let cheer = if is_calm { 0.0 } else { f.cheer_at(now_ns) * (1.0 - dark) }
     s.draw(mut c, Mood { light: 1.0 - 0.8 * dark, cheer }, if is_calm { 0.0 } else { t })
     f.draw_spots(mut c, s, now_ns, dark, if is_calm { 0.0 } else { t })
-    f.draw_words(mut c, s, now_ns)
+    f.draw_words(mut c, s, now_ns, false)
     f.draw_referee(mut c, s, now_ns, t)
     for slot in f.back_to_front(now_ns) { f.draw_side(mut c, s, slot, now_ns, t) }
     f.draw_count(mut c, s, now_ns)
     f.draw_towels(mut c, s, now_ns)
     f.draw_bursts(mut c, s, now_ns)
     s.draw_front(mut c)
+    // In front of everyone: words reach down to the tops of heads, and must stay readable.
+    f.draw_words(mut c, s, now_ns, true)
     if is_calm { return }
     f.draw_confetti(mut c, s, now_ns)
     f.draw_flash_over(mut c, now_ns)

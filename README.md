@@ -11,8 +11,9 @@ winner's code.
 bloodsport "fix the login bug" --agents claude,codex --check "npm test"
 ```
 
-Each agent gets its own git worktree and its own live terminal. The first one to
-pass your check wins. You read the diff and decide whether to keep it.
+Each agent gets its own git worktree and its own live terminal, and the race is
+shown as a boxing match: changed files are punches, a failed check is a knockdown.
+The first one to pass your check wins. You read the diff and decide whether to keep it.
 
 ## Install
 
@@ -45,10 +46,15 @@ at once. Your own command gets the task as its last argument.
 |---|---|
 | `enter` | Type to the agent, for example to answer its questions. `ctrl-]` stops typing |
 | `tab`, `1`–`4` | Choose an agent |
-| `z` | Fill the screen with one agent |
+| `t` | Switch between the ring and the agents' full terminals |
+| `z` | Fill the screen with one agent (in the terminals view) |
 | `d` | Read an agent's changes |
 | `k` | Keep an agent's code |
 | `q` | Stop the race |
+
+The ring needs a window of at least 80×24 and a terminal with 256 colours; anything
+less shows the terminals. `--terminals` starts there, and `--calm` turns off the
+intro, flashes and shaking.
 
 **How a winner is chosen.** When an agent goes quiet, its files are checked with
 your command. The first agent to pass wins, and its time stops. An agent that

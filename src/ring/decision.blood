@@ -1,0 +1,59 @@
+/// The judges' card: the result, once the winner has had its moment.
+namespace bloodsport
+
+/// How long after the winning punch the card comes up.
+pub const CARD_AFTER_NS: u64 = 2_700_000_000
+priv const CARD_WIDTH: u64 = 44
+
+/// One fighter's result in words.
+priv fn result_text(f: Fighter, side: Side, now_ns: u64) -> str {
+    match f.status(now_ns, true) {
+        .Passed => "passed in ${duration_text(f.finish_ns ?? 0)}",
+        .Exited { code } => "exited ($code)",
+        .Checking => "being checked",
+        .Working => "still working",
+        .NeedsYou { .. } | .Done => if f.finish_ns.is_some() { "passed in ${duration_text(f.finish_ns ?? 0)}" } else if side.downs > 0 { "check failed" } else { "waiting for you" },
+    }
+}
+
+/// Fighters in the order they finished, then everyone else.
+priv fn card_order(race: Race) -> Vec<u64> {
+    let order = race.ranking()
+    for slot: u64 in 0..race.fighters.len() { if !order.contains(slot) { order.push(slot) } }
+    order
+}
+
+/// Draws the card on the side of the ring where the winner isn't. `middle` is the winner's column and
+/// `half` how much room the winner takes on each side of it.
+pub fn draw_card(mut g: terminal.Grid, l: RingLayout, race: Race, view: View, fight: Fight, middle: u64, half: u64, now_ns: u64) {
+    let .Some(winner) = fight.champion else { return }
+    if now_ns < fight.won_ns + CARD_AFTER_NS { return }
+    let is_left = middle * 2 >= l.cols
+    let room = if is_left { middle.saturating_sub(half) } else { l.cols.saturating_sub(middle + half) }
+    let width = std.num.min(CARD_WIDTH, room.saturating_sub(3))
+    let is_tall = l.stage_rows >= race.fighters.len() * 2 + 10
+    let step: u64 = if is_tall { 2 } else { 1 }
+    let height = race.fighters.len() * step + 5
+    if width < 24 || height + 2 > l.stage_rows { return }
+    // Against the edge, so whoever stands beside the winner stays in view.
+    let x = if is_left { 2 } else { l.cols - width - 2 }
+    let y = l.stage + 1
+    let corner = Corner.of_slot(winner).hex()
+    terminal.clear_rect(mut g, terminal.rect(x, y, width, height), ink(BONE, BOARD))
+    terminal.clear_rect(mut g, terminal.rect(x, y, width, 1), ink(GROUND, corner))
+    put_middle(mut g, x, width, y, "${std.text.ascii_upper_str(race.fighters[winner].agent.label)} WINS", ink_bold(GROUND, corner))
+    let order = card_order(race)
+    let places = race.ranking().len()
+    for i: u64 in 0..order.len() {
+        let f = race.fighters[order[i]]
+        let row = y + 2 + i * step
+        let ink_of = Corner.of_slot(order[i]).hex()
+        let _ = put_text(mut g, x + 2, row, 4, if i < places { place_text(i) } else { "–" }, ink_bold(if i < places { PASS } else { CHALK }, BOARD))
+        let at = put_text(mut g, x + 7, row, width - 9, f.agent.label, ink_bold(ink_of, BOARD))
+        let _ = put_right(mut g, at + 2, x + width - 2, row, result_text(f, fight.sides[order[i]], now_ns), ink(BONE, BOARD))
+        if is_tall { let _ = put_text(mut g, x + 7, row + 1, width - 9, if f.stat.files == 0 { "no changes" } else { work_text(f.stat) }, ink(CHALK, BOARD)) }
+    }
+    put_hints(mut g, x + 2, x + width - 1, y + height - 2, [
+        KeyHint { key: "k", label: "keep ${race.fighters[view.focus].agent.label}" }, KeyHint { key: "d", label: "its changes" },
+    ], BOARD)
+}

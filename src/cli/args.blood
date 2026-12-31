@@ -17,11 +17,20 @@ pub enum Cli {
         setup: Option<str>,
         @cli.Command(short: "y", help: "Start without asking")
         yes: bool,
+        @cli.Command(help: "Show the agents' terminals instead of the ring (t switches at any time)")
+        terminals: bool,
+        @cli.Command(help: "Reduced motion: no flashes, shaking, falling paper or intro")
+        calm: bool,
         @cli.Command(positional: true, value_name: "TASK", help: "What the agents should do, in quotes")
         task: Option<str>,
     },
     @cli.Command(help: "Watch two scripted agents race: no accounts, no tokens, nothing of yours touched")
-    Demo,
+    Demo {
+        @cli.Command(help: "Show the agents' terminals instead of the ring (t switches at any time)")
+        terminals: bool,
+        @cli.Command(help: "Reduced motion: no flashes, shaking, falling paper or intro")
+        calm: bool,
+    },
     @cli.Command(help: "Show who wins your races, and how fast")
     Stats {
         @cli.Command(help: "Print the numbers as JSON, as the public leaderboard takes them")

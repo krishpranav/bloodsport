@@ -161,11 +161,13 @@ needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
 priv fn run_loop(mut a: Arena, mut ptys: Vec<pty.Pty>, mut host: terminal.Host, wake: terminal.WakeChannel, lines: Lines, mut rec: Recorder, started: u64)
 needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs } {
     let screen = terminal.Screen.from_caps(terminal.caps_from_env(), .Dark, a.cols.to_u16(), a.rows.to_u16())
+    a.view.can_ring = screen.look.depth is .Truecolor | .C256
     rec.seated(a.seat(), 0)
     let frame = 0u64
     let is_stale = true
     let pace = Pace.new()
     let next_tick = started
+    let next_ring = started
     while !a.is_over && host.is_tty() {
         let handled = 0u64
         while handled < EVENTS_PER_TURN && lines.events.try_recv() is .Ok(ev) {
@@ -181,14 +183,18 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
             if !rec.flush(false) { a.say("recording stopped: it couldn't be written", now - started) }
             is_stale = true
         }
-        is_stale = is_stale || handled > 0
+        // The ring moves to its own beat, so output on its own doesn't call for a frame.
+        let is_ring = a.shows_ring()
+        is_stale = is_stale || (if is_ring { now >= next_ring } else { handled > 0 })
         if is_stale && now >= pace.next_frame() {
             frame += 1
             if !show_frame(mut a, mut screen, mut host, frame, now - started) { return }
             is_stale = false
+            next_ring = now + RING_FRAME_NS
             pace.drew(now)
         }
-        let wake_at = screen.wait_deadline(if is_stale { pace.next_frame() } else { next_tick })
+        let next_look = if a.shows_ring() { std.num.min(next_tick, next_ring) } else { next_tick }
+        let wake_at = screen.wait_deadline(if is_stale { pace.next_frame() } else { next_look })
         let wait_ns: u64 = if handled == EVENTS_PER_TURN { 0 } else { wake_at.saturating_sub(std.perf.now_ns()) }
         let ready = wake.wait_host(mut host, -1, wait_ns.to_i64())
         if ready < 0 { return }
@@ -212,10 +218,20 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
 /// A race that ended, whose work the user kept, and whether its recording holds all of it.
 pub struct RaceEnd { pub race: Race, pub kept: Option<u64>, pub is_recorded: bool }
 
+/// How the user wants to see the race.
+pub struct Staging {
+    /// Start with the agents' terminals instead of the ring.
+    pub is_plain: bool = false,
+    /// Reduced motion.
+    pub is_calm: bool = false,
+    /// How each agent did in the user's earlier races.
+    pub forms: Vec<Form> = [],
+}
+
 /// Runs the race on the user's terminal until it's stopped or someone's work is kept.
 ///
 /// Everything on screen is recorded in the file `recording`.
-pub fn run_race(move race: Race, recording: str) -> RaceEnd
+pub fn run_race(move race: Race, move staging: Staging, recording: str) -> RaceEnd
 needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { BadInput, std.sys.IoError } {
     let rec = Recorder.create(recording)?
     let host = terminal.Host.open()
@@ -226,6 +242,10 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.Pty
     }
     let size = host.size()
     let arena = Arena.new(move race, size.ws_col.to_u64(), size.ws_row.to_u64())
+    arena.view.is_ring = !staging.is_plain
+    arena.ring.is_calm = staging.is_calm
+    arena.ring.forms = staging.forms
+    arena.ring.open_with_intro()
     let ptys = start_agents(arena) catch {
         BadInput { why } => {
             let _ = terminal.Host.close(move host)

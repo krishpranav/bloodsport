@@ -2,10 +2,6 @@
 /// where fighters stand.
 namespace bloodsport
 
-/// Smallest picture the ring is drawn in, in pixels.
-pub const STAGE_MIN_W: u64 = 100
-pub const STAGE_MIN_H: u64 = 50
-
 /// The ring's geometry on a canvas. Distances inside the ring are in `scale` pixels, counted from
 /// the middle of the floor.
 @derive(Copy, Eq, Show)
@@ -15,7 +11,7 @@ pub struct Stage { pub w: i64, pub h: i64, pub scale: f64, pub mid: i64, pub flo
 pub fn Stage.of(w: i64, h: i64) -> Stage {
     let wanted = std.f64.min(w.to_f64() / 150.0, h.to_f64() / 72.0)
     // Steps of an eighth, so resizing by a cell doesn't redraw every fighter slightly differently.
-    let scale = floor_of(std.f64.clamp(wanted, 0.625, 4.0) * 8.0).to_f64() / 8.0
+    let scale = floor_of(std.f64.clamp(wanted, 0.5, 4.0) * 8.0).to_f64() / 8.0
     Stage { w, h, scale, mid: w / 2, floor: h - nearest(14.0 * scale) }
 }
 

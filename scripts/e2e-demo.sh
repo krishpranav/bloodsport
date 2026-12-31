@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Plays the built-in demo from an empty folder and checks how it goes.
-# Usage: scripts/e2e-demo.sh PATH_TO_BLOODSPORT. Needs git and tmux; takes about 20 seconds.
+# Usage: scripts/e2e-demo.sh PATH_TO_BLOODSPORT. Needs git and tmux; takes about 25 seconds.
 # DEMO_REPLAY=FILE keeps the replay page the demo makes.
 set -euo pipefail
 
@@ -26,11 +26,12 @@ expect() {
 mkdir "$work/empty"
 mux new-session -d -s demo -x 120 -y 34 -c "$work/empty" /bin/sh
 mux send-keys -t demo "clear; '$bin' demo; echo \"exit \$?\"" Enter
-expect "moves first, asks later" 50
+expect "any key skips this" 50
+expect "ROUND 1" 80
 expect "✗ failed (2)" 120
-expect "HOOK WINS" 120
+expect "HOOK WINS" 150
 expect "Now it's done. Really." 80
-expect "2nd jab" 80
+expect "2nd  jab" 80
 mux send-keys -t demo q
 expect "Stop the race?" 20
 mux send-keys -t demo y

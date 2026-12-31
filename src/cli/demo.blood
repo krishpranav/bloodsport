@@ -31,7 +31,7 @@ pub fn demo_plan(program: str) -> Plan {
 }
 
 /// Runs the `demo` command and returns its exit code.
-pub fn demo_command() -> u8
+pub fn demo_command(move staging: Staging) -> u8
 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup }
 fails { BadInput, GitError, std.sys.IoError } {
     check_terminal()?
@@ -40,7 +40,7 @@ fails { BadInput, GitError, std.sys.IoError } {
         std.os.Errno { .. } => fail BadInput { why: "couldn't make a temporary folder for the demo" },
     }
     let repo = make_demo_repo(dir)?
-    let record = hold_race(repo, demo_plan(program))?
+    let record = hold_race(repo, demo_plan(program), move staging)?
     let folder = race_dir(repo.root, record.id)
     let replay = build_replay(record, std.sys.Fs.read("$folder/recording")?, move Known.none())?
     std.sys.write_text("$folder/replay.html", replay.page)?

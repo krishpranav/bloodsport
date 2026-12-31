@@ -1,0 +1,167 @@
+/// Everything written around the ring: who fights, the clock, the announcer and the agents' newest
+/// lines. The words sit on plain backgrounds, never on the picture.
+namespace bloodsport
+
+/// Colours of the arena's boards.
+pub const BOARD: u32 = 0x160B11
+pub const DESK: u32 = 0x2B1220
+pub const BONE: u32 = 0xF4ECE2
+pub const CHALK: u32 = 0xB5A29E
+pub const APRON: u32 = 0x8C1C29
+
+/// Smallest window the ring fits in.
+pub const RING_MIN_COLS: u64 = 80
+pub const RING_MIN_ROWS: u64 = 24
+/// Rows that aren't picture or strips: two of scoreboard, the announcer, and the keys.
+priv const FIXED_ROWS: u64 = 4
+/// Fewest rows of picture.
+priv const STAGE_MIN_ROWS: u64 = 19
+/// Cells the clock takes in the middle of the scoreboard.
+priv const CLOCK_WIDTH: u64 = 14
+
+pub fn ring_fits(cols: u64, rows: u64) -> bool { cols >= RING_MIN_COLS && rows >= RING_MIN_ROWS }
+
+/// Where everything goes. The scoreboard is on top and the keys are on the last row.
+@derive(Copy, Eq, Show)
+pub struct RingLayout { pub cols: u64, pub rows: u64, pub stage: u64, pub stage_rows: u64, pub desk: u64, pub strips: u64, pub strip_rows: u64 }
+
+/// The layout for a window. The picture grows until it is a good shape, then the strips do.
+pub fn RingLayout.of(cols: u64, rows: u64) -> RingLayout {
+    let least: u64 = if rows >= 40 { 3 } else if rows >= 30 { 2 } else { 1 }
+    let spare = rows.saturating_sub(FIXED_ROWS)
+    let stage_rows = std.num.min(spare.saturating_sub(least), std.num.max(cols * 3 / 10, STAGE_MIN_ROWS))
+    let desk = 2 + stage_rows
+    RingLayout { cols, rows, stage: 2, stage_rows, desk, strips: desk + 1, strip_rows: spare - stage_rows }
+}
+
+/// A piece of a line. When a line is too long, the piece with the highest `rank` goes first.
+pub struct Bit { pub text: str, pub color: u32, pub rank: u64, pub is_bold: bool = false }
+
+/// Cells between two pieces.
+priv const BIT_GAP: u64 = 2
+
+priv fn width_of(g: terminal.Grid, bits: Vec<Bit>) -> u64 {
+    let total = 0u64
+    for b in bits { total += ui.tokens.str_width_with(b.text, g.width_method) + BIT_GAP }
+    total.saturating_sub(BIT_GAP)
+}
+
+/// Draws pieces in `[x, x + width)`, against its left or right edge, leaving out what doesn't fit.
+pub fn put_bits(mut g: terminal.Grid, x: u64, y: u64, width: u64, move bits: Vec<Bit>, bg: u32, is_right: bool) {
+    while bits.len() > 1 && width_of(g, bits) > width {
+        let worst = 0u64
+        for i: u64 in 1..bits.len() { if bits[i].rank > bits[worst].rank { worst = i } }
+        // `worst` is always one of them.
+        let _ = bits.remove(worst) catch { std.NotFound { .. } => break }
+    }
+    let at = if is_right { x + width - std.num.min(width_of(g, bits), width) } else { x }
+    for b in bits {
+        let style = if b.is_bold { ink_bold(b.color, bg) } else { ink(b.color, bg) }
+        at = put_text(mut g, at, y, (x + width).saturating_sub(at), b.text, style) + BIT_GAP
+    }
+}
+
+/// Draws `text` in the middle of `[x, x + width)`.
+pub fn put_middle(mut g: terminal.Grid, x: u64, width: u64, y: u64, text: str, style: terminal.Style) {
+    let used = std.num.min(ui.tokens.str_width_with(text, g.width_method), width)
+    let _ = put_text(mut g, x + (width - used) / 2, y, width, text, style)
+}
+
+/// The part of the scoreboard that belongs to `slot`, as a column and a width.
+pub fn hud_cell(cols: u64, slot: u64, count: u64) -> (u64, u64) {
+    let left = (count + 1) / 2
+    let half = (cols - CLOCK_WIDTH) / 2
+    if slot < left { return (slot * half / left, half / left) }
+    let right = count - left
+    let from = cols - half
+    (from + (slot - left) * half / right, half / right)
+}
+
+/// The second scoreboard line: what the agent is doing and has done.
+priv fn work_bits(f: Fighter, side: Side, has_check: bool, now_ns: u64) -> Vec<Bit> {
+    // A result is news once its punch lands, on the board as everywhere else.
+    let is_open = now_ns < side.told_ns
+    let badge = badge_of(if is_open { .Checking } else { f.status(now_ns, has_check) }, now_ns)
+    let failure: Option<str> = match f.verdict { _ if is_open => .None, .Failed { code } => .Some("✗ failed ($code)"), .TimedOut => .Some("✗ timed out"), _ => .None }
+    let bits: Vec<Bit> = [Bit { text: badge.text.clone(), color: badge.color, rank: 0, is_bold: true }]
+    if f.stat.files > 0 {
+        bits.push(Bit { text: "+${count_text(f.stat.added)} −${count_text(f.stat.removed)}", color: BONE, rank: 3 })
+        bits.push(Bit { text: plural(f.stat.files, "file", "files"), color: CHALK, rank: 4 })
+    }
+    if failure is .Some(text) { bits.push(Bit { text: text.clone(), color: FAIL, rank: 1 }) }
+    if !is_open && side.downs > (if failure.is_some() { 1u64 } else { 0u64 }) { bits.push(Bit { text: plural(side.downs, "knockdown", "knockdowns"), color: FAIL, rank: 5 }) }
+    if f.stat.tests_changed > 0 { bits.push(Bit { text: "edited ${plural(f.stat.tests_changed, "test", "tests")}", color: WARN, rank: 2 }) }
+    bits
+}
+
+/// The scoreboard: names and work left and right, round and clock between them.
+pub fn draw_hud(mut g: terminal.Grid, race: Race, view: View, fight: Fight, now_ns: u64) {
+    let cols = g.cols
+    let count = race.fighters.len()
+    terminal.clear_rect(mut g, terminal.rect(0, 0, cols, 2), ink(BONE, BOARD))
+    let order = race.ranking()
+    for slot: u64 in 0..count {
+        let (x, width) = hud_cell(cols, slot, count)
+        let corner = Corner.of_slot(slot).hex()
+        let is_focused = view.focus == slot && count > 1
+        let bg = if is_focused { blend(BOARD, corner, 34) } else { BOARD }
+        terminal.clear_rect(mut g, terminal.rect(x, 0, width, 2), ink(BONE, bg))
+        let name: Vec<Bit> = [Bit { text: "${slot + 1} ${std.text.ascii_upper_str(race.fighters[slot].agent.label)}", color: if is_focused { 0xFFFFFF } else { corner }, rank: 0, is_bold: true }]
+        if now_ns >= fight.sides[slot].told_ns && order.find_index({ s => s == slot }) is .Some(place) { name.push(Bit { text: place_text(place), color: PASS, rank: 1, is_bold: true }) }
+        let is_right = slot >= (count + 1) / 2
+        if is_right { name.reverse() }
+        let work = work_bits(race.fighters[slot], fight.sides[slot], race.check.is_some(), now_ns)
+        put_bits(mut g, x + 1, 0, width - 2, move name, bg, is_right)
+        put_bits(mut g, x + 1, 1, width - 2, move work, bg, is_right)
+    }
+    let middle = (cols - CLOCK_WIDTH) / 2
+    let (title, time) = if fight.champion is .Some(slot) && fight.is_won(now_ns) { ("FINAL", race.fighters[slot].finish_ns ?? now_ns) } else { ("ROUND ${fight.round}", now_ns) }
+    put_middle(mut g, middle, CLOCK_WIDTH, 0, title, ink_bold(CHALK, BOARD))
+    put_middle(mut g, middle, CLOCK_WIDTH, 1, clock_text(time), ink_bold(0xFFFFFF, BOARD))
+}
+
+/// What is said before anything happened.
+priv fn opening_line(race: Race) -> str {
+    let who = if race.fighters.len() == 1 { "The agent has" } else if race.fighters.len() == 2 { "Both agents have" } else { "All ${race.fighters.len()} agents have" }
+    match race.check { .Some(c) => "$who the task. First to pass $c wins.", .None => "$who the task. There is no check, so you will be the judge." }
+}
+
+/// The announcer's line.
+pub fn draw_desk(mut g: terminal.Grid, y: u64, race: Race, fight: Fight, now_ns: u64) {
+    let cols = g.cols
+    let (text, color) = match fight.line_at(now_ns) {
+        .Some(call) => (call.text.clone(), if call.slot is .Some(slot) { Corner.of_slot(slot).hex() } else { WARN }),
+        .None => (opening_line(race), WARN),
+    }
+    terminal.clear_rect(mut g, terminal.rect(0, y, cols, 1), ink(BONE, DESK))
+    let used = std.num.min(ui.tokens.str_width_with(text, g.width_method) + 2, cols - 2)
+    let x = (cols - used) / 2
+    let _ = terminal.put_str(mut g, x, y, "●", ink(color, DESK))
+    let _ = put_text(mut g, x + 2, y, used - 2, text, ink_bold(0xFFFFFF, DESK))
+}
+
+/// The agents' newest lines, side by side in the order of the scoreboard.
+pub fn draw_strips(mut g: terminal.Grid, l: RingLayout, lines: Vec<Vec<str>>) {
+    terminal.clear_rect(mut g, terminal.rect(0, l.strips, l.cols, l.strip_rows), ink(CHALK, BOARD))
+    let count = lines.len()
+    for slot: u64 in 0..count {
+        let x = slot * l.cols / count
+        let width = (slot + 1) * l.cols / count - x
+        let shown = std.num.min(lines[slot].len(), l.strip_rows)
+        for row: u64 in 0..l.strip_rows { let _ = terminal.put_str(mut g, x, l.strips + row, "▌", ink(Corner.of_slot(slot).hex(), BOARD)) }
+        for i in 0..shown {
+            let text = lines[slot][lines[slot].len() - shown + i]
+            let color = if i + 1 == shown { BONE } else { CHALK }
+            let _ = put_text(mut g, x + 2, l.strips + l.strip_rows - shown + i, width - 3, text, ink(color, BOARD))
+        }
+    }
+}
+
+/// The task, on the red cloth along the front of the ring.
+pub fn draw_apron(mut g: terminal.Grid, y: u64, race: Race) {
+    let room = g.cols - 16
+    let prize = match race.check { .Some(c) => "   first to pass $c wins", .None => "" }
+    let full = "“${race.task}”$prize"
+    let text = if ui.tokens.str_width_with(full, g.width_method) <= room { full } else { "“${race.task}”" }
+    put_middle(mut g, 8, room, y, text, ink_bold(0xFFE3DC, APRON))
+}

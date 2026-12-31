@@ -1,0 +1,24 @@
+namespace bloodsport
+
+test "an agent's input box and what's under it aren't news" {
+    let screen: Vec<str> = [
+        "● Reading src/auth.ts", "", "● Update(src/auth.ts)", "  ⎿  Added 12 lines", "", "✻ Thinking… (14s)", "",
+        "╭──────────────────────────────────────╮", "│ > Try \"fix the tests\"                │", "╰──────────────────────────────────────╯",
+        "  ? for shortcuts", "", "",
+    ]
+    assert latest_lines(screen, 3) == ["● Update(src/auth.ts)", "⎿  Added 12 lines", "✻ Thinking… (14s)"]
+}
+
+test "the question above a menu is the news" {
+    let screen: Vec<str> = ["Run this command?", "", "  npm install jose", "", "› 1. Yes", "  2. No", "", "press enter to confirm"]
+    assert latest_lines(screen, 2) == ["Run this command?", "npm install jose"]
+}
+
+test "a screen with only a prompt shows it rather than nothing" {
+    assert latest_lines(["", "> ", ""], 3) == [">"]
+    assert latest_lines(["", ""], 3) == [] && latest_lines([], 3) == []
+}
+
+test "text in a box loses the box, and rules are skipped" {
+    assert latest_lines(["┃ hello ┃", "━━━━━━━━━━", "│ world"], 5) == ["hello", "world"]
+}

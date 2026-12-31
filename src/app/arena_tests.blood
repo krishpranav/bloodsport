@@ -167,3 +167,77 @@ test "a whole race plays out: work, check, fail, fix, win" {
     assert a.race.winner() == .Some(0)
     assert a.race.fighters[0].finish_ns == .Some(9 * SEC2)
 }
+
+/// An arena showing the ring, with its intro.
+priv fn ring_arena(cols: u64, rows: u64) -> Arena {
+    let a = arena_of(cols, rows)
+    a.view.is_ring = true
+    a.view.can_ring = true
+    a.ring.open_with_intro()
+    a
+}
+
+test "t switches between the ring and the terminals without resizing any agent" {
+    let a = ring_arena(140, 42)
+    a.ring.skip_intro(SEC2)
+    let size = a.pane_size(0)
+    assert a.shows_ring()
+    a.on_key(key_code('t'), SEC2)
+    assert !a.shows_ring() && a.pane_size(0) == size && a.links[0].new_size.is_none()
+    a.on_key(key_code('t'), SEC2)
+    assert a.shows_ring() && a.pane_size(0) == size && a.links[0].new_size.is_none()
+}
+
+test "t explains itself when there can't be a ring" {
+    let small = ring_arena(70, 20)
+    small.on_key(key_code('t'), SEC2)
+    assert !small.shows_ring() && small.view.is_ring && (small.view.note ?? ("", 0)).0 == "the ring needs a window of at least 80x24"
+    let plain = ring_arena(140, 42)
+    plain.view.can_ring = false
+    plain.on_key(key_code('t'), SEC2)
+    assert !plain.shows_ring() && (plain.view.note ?? ("", 0)).0 == "the ring needs a terminal with 256 colours or more"
+}
+
+test "any key ends the intro and does nothing else, except the one that stops the race" {
+    let a = ring_arena(140, 42)
+    a.on_key(key_code('d'), SEC2)
+    assert !a.ring.is_intro(SEC2) && a.view.review.is_none() && a.desk.is_empty()
+    let b = ring_arena(140, 42)
+    b.on_key(key_code('q'), SEC2)
+    assert !b.ring.is_intro(SEC2) && b.view.dialog.is_some()
+}
+
+test "typing leaves the ring, and stopping comes back to it" {
+    let a = ring_arena(140, 42)
+    a.ring.skip_intro(SEC2)
+    a.on_key(key_code(ui.tokens.KEY_ENTER), SEC2)
+    assert a.view.is_typing && !a.shows_ring()
+    a.on_key(KeyPress { code: ']', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS, key: 0, us_key: .None }, SEC2)
+    assert !a.view.is_typing && a.shows_ring()
+}
+
+test "a click in the ring picks the fighter on that side, and a second one is for typing" {
+    let a = ring_arena(140, 42)
+    a.on_mouse(terminal.MOUSE_PRESS, 0, 0, 100, 20, SEC2)
+    assert !a.ring.is_intro(SEC2) && a.view.focus == 0
+    a.on_mouse(terminal.MOUSE_PRESS, 0, 0, 100, 20, SEC2)
+    assert a.view.focus == 1 && !a.view.is_typing
+    a.on_mouse(terminal.MOUSE_PRESS, 0, 0, 139, 20, SEC2)
+    assert a.view.focus == 1 && a.view.is_typing
+}
+
+test "the winner gets the focus in the ring, so the card's keys are about its work" {
+    let a = ring_arena(140, 42)
+    a.ring.skip_intro(0)
+    a.race.fighters[1].start_job(.Check, SEC2)
+    a.on_event(.CheckStarted { slot: 1 }, SEC2)
+    a.on_event(.Checked { slot: 1, stat: DiffStat { tree: "t", files: 1, added: 2 }, end: .Passed, left: "t" }, 2 * SEC2)
+    assert a.ring.fight.champion == .Some(1) && a.view.focus == 0
+    let g = terminal.new_grid(140, 42)
+    a.draw(mut g, 5 * SEC2)
+    assert a.view.focus == 1
+    // It goes there once; after that the user is free to look elsewhere.
+    a.on_key(key_code('1'), 5 * SEC2)
+    a.draw(mut g, 6 * SEC2)
+    assert a.view.focus == 0
+}

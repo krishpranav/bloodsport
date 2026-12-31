@@ -3,6 +3,8 @@ namespace bloodsport
 
 /// Shortest time between frames while nobody is typing: about 60 a second.
 pub const FRAME_NS: u64 = 16_000_000
+/// Time between frames of the ring: about 30 a second.
+pub const RING_FRAME_NS: u64 = 33_000_000
 /// Shortest time between frames just after a key or click.
 pub const QUICK_FRAME_NS: u64 = 2_000_000
 /// How long "just after" lasts. An agent's answer to a key nearly always comes within it.

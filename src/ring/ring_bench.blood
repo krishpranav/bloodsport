@@ -1,0 +1,48 @@
+/// How long one frame of the ring takes: `blood bench src/ring/ring_bench.blood`.
+namespace bloodsport
+
+/// Two fighters, and the second one's winning punch at 23 seconds.
+priv fn bench_fight() -> Fight {
+    let f = Fight.new(["claude", "codex"])
+    f.throw(0, .Heavy, ms(14_000))
+    let _ = f.knock_out(1, ms(23_000))
+    f
+}
+
+priv fn paint_many(mut b: std.perf.Bencher, w: u64, h: u64, at: u64) -> u64 {
+    let f = bench_fight()
+    let c = Canvas.new(w, h)
+    let s = Stage.of(w.to_i64(), h.to_i64())
+    let total = 0u64
+    let t = ms(at)
+    while b.step() {
+        f.draw(mut c, s, t, false)
+        t += ms(33)
+        if t > ms(at + 1500) { t = ms(at) }
+        total = total.wrapping_add(c.px[7].to_u64())
+    }
+    total
+}
+
+/// Two fighters on guard, in a common window size.
+pub fn bench_ring_quiet(mut b: std.perf.Bencher) -> u64 { paint_many(mut b, 160, 76, 14_000) }
+
+/// The knockout, with the crowd up and paper falling.
+pub fn bench_ring_knockout(mut b: std.perf.Bencher) -> u64 { paint_many(mut b, 160, 76, 23_500) }
+
+/// A very large window.
+pub fn bench_ring_large(mut b: std.perf.Bencher) -> u64 { paint_many(mut b, 300, 150, 14_000) }
+
+/// Turning a picture into terminal cells.
+pub fn bench_ring_cells(mut b: std.perf.Bencher) -> u64 {
+    let f = bench_fight()
+    let c = Canvas.new(160, 76)
+    f.draw(mut c, Stage.of(160, 76), ms(14_000), false)
+    let g = terminal.new_grid(160, 38)
+    let total = 0u64
+    while b.step() {
+        c.show(mut g, 0, 0, 0)
+        total = total.wrapping_add(g.cols)
+    }
+    total
+}

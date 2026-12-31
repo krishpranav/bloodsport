@@ -35,7 +35,7 @@ pub fn Fight.cheer_at(f: Fight, now_ns: u64) -> f64 {
             .Burst { size, .. } => (std.f64.min(0.25 + size * 0.05, 0.8), 1200),
             .Down => (1.0, 3500),
             .Knockout | .Winner => (1.4, 14_000),
-            .Bell { .. } | .Time => (0.7, 2000),
+            .Bell { .. } | .Go | .Time => (0.7, 2000),
             _ => continue,
         }
         if through(c.at_ns, ms(long), now_ns) is .Some(k) { loud = std.f64.max(loud, std.f64.min(level * (1.0 - k), 1.0)) }
@@ -118,21 +118,24 @@ priv fn word_of(e: Effect) -> Option<Word> {
         .Miss => .Some(Word { text: "MISS!", long: 700, look: Lettering { top: 0xFFFFFF, bottom: 0xFF8F70 }, most: 2.5 }),
         .Card { .. } => .Some(Word { text: "LOW BLOW!", long: 2200, look: Lettering { top: 0xFFFFFF, bottom: 0xFFD84A }, most: 2.5 }),
         .Time => .Some(Word { text: "TIME!", long: 2200, look: gold, most: 4.0 }),
+        .Go => .Some(Word { text: "FIGHT!", long: 900, look: Lettering { top: 0xFFFFFF, bottom: 0xFF7A72 }, most: 4.0 }),
         .Bell { number } => .Some(Word { text: "ROUND $number", long: 1500, look: gold, most: 3.0 }),
         _ => .None,
     }
 }
 
 /// The newest word, over the crowd and behind the fighters.
-pub fn Fight.draw_words(f: Fight, mut c: Canvas, s: Stage, now_ns: u64) {
+pub fn Fight.draw_words(f: Fight, mut c: Canvas, s: Stage, now_ns: u64, is_front: bool) {
     let shown: Option<(Word, f64)> = .None
     for cue in f.cues {
+        // The knockout goes behind the fighters, so it never hides the punch it is about.
+        if is_front == (cue.effect is .Knockout) { continue }
         let .Some(w) = word_of(cue.effect) else { continue }
         if through(cue.at_ns, ms(w.long), now_ns) is .Some(k) { shown = .Some((w, k)) }
     }
     let .Some((w, k)) = shown else { return }
     let most = std.num.max(nearest(w.most * s.scale), 1)
-    let scale = big_scale(w.text, s.w * 3 / 4, most)
+    let scale = big_scale(w.text, s.w * 3 / 5, most)
     if scale == 0 { return }
     // It slams in one size bigger.
     let size = if k * w.long.to_f64() < 90.0 && big_width(w.text, scale + 1) < s.w { scale + 1 } else { scale }

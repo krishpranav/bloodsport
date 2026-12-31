@@ -21,6 +21,10 @@ pub struct View {
     pub dialog: Option<Dialog> = .None,
     /// The diff on screen, in place of the agents.
     pub review: Option<Review> = .None,
+    /// Whether the race is shown as a fight in a ring, where the window has room for one.
+    pub is_ring: bool = false,
+    /// Whether this terminal has the colours the ring needs.
+    pub can_ring: bool = false,
 }
 
 /// A status as words with a mark, and its colour.
@@ -237,9 +241,24 @@ priv fn draw_footer(mut g: terminal.Grid, area: ui.tokens.Area, race: Race, view
         ], RAISED)
         return
     }
+    if view.shows_ring(g.cols, g.rows) {
+        put_hints(mut g, 1, right, y, [
+            KeyHint { key: "enter", label: "type" }, KeyHint { key: "tab", label: "next" }, KeyHint { key: "t", label: "terminals" },
+            KeyHint { key: "d", label: "diff" }, KeyHint { key: "k", label: "keep" }, KeyHint { key: "q", label: "quit" },
+        ], RAISED)
+        return
+    }
+    let zoom = KeyHint { key: "z", label: if view.is_zoomed { "show all" } else { "zoom" } }
+    if view.can_ring && ring_fits(g.cols, g.rows) {
+        put_hints(mut g, 1, right, y, [
+            KeyHint { key: "enter", label: "type" }, KeyHint { key: "tab", label: "next" }, KeyHint { key: "t", label: "ring" }, move zoom,
+            KeyHint { key: "d", label: "diff" }, KeyHint { key: "k", label: "keep" }, KeyHint { key: "q", label: "quit" }, KeyHint { key: "↑↓", label: "scroll" },
+        ], RAISED)
+        return
+    }
     put_hints(mut g, 1, right, y, [
         KeyHint { key: "enter", label: "type" }, KeyHint { key: "tab", label: "next" },
-        KeyHint { key: "z", label: if view.is_zoomed { "show all" } else { "zoom" } },
+        move zoom,
         KeyHint { key: "d", label: "diff" }, KeyHint { key: "k", label: "keep" },
         KeyHint { key: "↑↓", label: "scroll" }, KeyHint { key: "q", label: "quit" },
     ], RAISED)
@@ -274,6 +293,11 @@ priv fn draw_too_small(mut g: terminal.Grid, cols: u64, rows: u64) {
 /// The layout for `view` on a `cols` by `rows` screen.
 pub fn View.layout(view: View, cols: u64, rows: u64, count: u64) -> Layout {
     Layout.compute(cols, rows, count, if view.is_zoomed { .Some(view.focus) } else { .None })
+}
+
+/// Whether the ring is what's on screen now. Typing and reading a diff happen elsewhere.
+pub fn View.shows_ring(view: View, cols: u64, rows: u64) -> bool {
+    view.is_ring && view.can_ring && !view.is_typing && view.review.is_none() && ring_fits(cols, rows)
 }
 
 /// Draws one frame. `now_ns` counts from the start of the race.

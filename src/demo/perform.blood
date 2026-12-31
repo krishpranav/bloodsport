@@ -84,7 +84,7 @@ pub fn play_demo_agent(name: str, task: str) -> u8
 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { BadInput, std.sys.IoError } {
     let .Some(agent) = demo_agent(name) else { fail BadInput { why: "the demo's agents are jab and hook" } }
     let color = "\x1b[38;5;${agent.color}m"
-    print("$color◆ ${BOLD}${agent.name}$PLAIN $DIM${agent.motto}$PLAIN\n\n$DIM>$PLAIN ")?
+    print("$color◆ ${BOLD}${agent.name}$PLAIN $DIM${agent.motto}$PLAIN\n\n$DIM▸$PLAIN ")?
     for line in wrap_text(printable(task), terminal_width() - 2) { print("$line\n  ")? }
     print("\r\n")?
     for step in agent.steps { perform(step, color)? }

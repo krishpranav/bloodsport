@@ -1,0 +1,133 @@
+/// The five seconds before the first bell: lights, the task, and the fighters face to face. The race
+/// is already running behind it, and any key ends it.
+namespace bloodsport
+
+/// How long the title and the face-off last.
+priv const TITLE_NS: u64 = 1_800_000_000
+priv const FACE_OFF_NS: u64 = 3_200_000_000
+/// How fast the task is typed out, in letters a second.
+priv const TYPING_RATE: f64 = 45.0
+
+/// What is known about a fighter from the user's own races, in two short lines.
+@derive(Eq, Show, std.Json)
+pub struct Form { pub record: str, pub pace: str }
+
+/// How long the whole intro is.
+pub fn intro_length(count: u64) -> u64 { if count > 1 { TITLE_NS + FACE_OFF_NS } else { TITLE_NS } }
+
+/// A fighter's form from its past races, or a debut.
+pub fn form_of(label: str, table: Vec<AgentStats>) -> Form {
+    let name = base_agent(label)
+    for s in table {
+        if s.agent != name || s.races == 0 { continue }
+        let pace = match s.median_ms { .Some(t) => "usually done in ${duration_text(t * NS_PER_MS)}", .None => "no pass yet" }
+        return Form { record: "${plural(s.wins, "win", "wins")} in ${plural(s.races, "race", "races")}", pace }
+    }
+    Form { record: "first race here", pace: "" }
+}
+
+/// Paints the intro and writes its words. `l` is the whole window.
+pub fn draw_intro(mut g: terminal.Grid, mut c: Canvas, race: Race, fight: Fight, forms: Vec<Form>, now_ns: u64, is_calm: bool) {
+    c.fit(g.cols, (g.rows - 1) * 2)
+    if now_ns < TITLE_NS { draw_title_card(mut g, mut c, race, now_ns) } else { draw_face_off(mut g, mut c, fight, forms, now_ns - TITLE_NS, is_calm) }
+    let last = g.rows - 1
+    let cols = g.cols
+    terminal.clear_rect(mut g, terminal.rect(0, last, cols, 1), ink(CHALK, BOARD))
+    put_middle(mut g, 0, cols, last, "any key skips this", ink(CHALK, BOARD))
+}
+
+/// The lights come on one by one over an empty ring while the task is announced.
+priv fn draw_title_card(mut g: terminal.Grid, mut c: Canvas, race: Race, now_ns: u64) {
+    let t = seconds(now_ns)
+    let s = Stage.of(c.w, c.h)
+    let lamps: u64 = if t < 0.45 { 0 } else if t < 0.65 { 1 } else if t < 0.85 { 2 } else { 3 }
+    s.draw(mut c, Mood { light: lamps.to_f64() * 0.3, cheer: lamps.to_f64() * 0.2, lamps }, t)
+    s.draw_front(mut c)
+    let scale = std.num.max(big_scale("TONIGHT", c.w * 2 / 3, 6), 1)
+    let top = c.h / 2 - scale * 7
+    if t > 0.3 { c.big("TONIGHT", c.w / 2, top, scale, Lettering { top: 0xFFFFFF, bottom: 0xFFC9A8 }) }
+    let row = ((top + scale * 5) / 2 + 3).to_u64()
+    let band = row * 2
+    c.shade(0, band.to_i64() - 2, c.w, 8, 0x0F070C, 256)
+    c.show(mut g, 0, 0, 0)
+    let left = (std.f64.max(t - 0.35, 0.0) * TYPING_RATE).to_u64()
+    let typed = ""
+    for letter in std.text.chars(race.task) {
+        if left == 0 { break }
+        typed.push_char(letter)
+        left -= 1
+    }
+    let cols = g.cols
+    put_middle(mut g, 2, cols - 4, row, typed, ink_bold(0xFFFFFF, 0x0F070C))
+    if t < 1.1 { return }
+    let prize = match race.check { .Some(k) => "first to pass $k wins", .None => "no check: you are the judge" }
+    put_middle(mut g, 2, cols - 4, row + 1, prize, ink(0xD9C5BD, 0x0F070C))
+}
+
+/// Everyone on their own colours, sliding in, with their names and form underneath.
+priv fn draw_face_off(mut g: terminal.Grid, mut c: Canvas, fight: Fight, forms: Vec<Form>, since_ns: u64, is_calm: bool) {
+    let t = seconds(since_ns)
+    let count = fight.sides.len().to_i64()
+    let wide = c.w / count
+    let names: Vec<str> = [std.text.ascii_upper_str(s.name) for s in fight.sides]
+    let scale: i64 = 4
+    for name in names { scale = std.num.min(scale, big_scale(name, wide - 4, 4)) }
+    // The band ends on a whole number of rows, so its text sits on one colour.
+    let letters = if scale == 0 { 2 } else { (LETTER_H * scale + 6) / 2 * 2 }
+    let is_known = forms.any({ f => !f.pace.is_empty() })
+    let band = c.h - letters - (if is_known { 8 } else if forms.is_empty() { 2 } else { 4 })
+    draw_rays(mut c, count, band, if is_calm { 0.0 } else { t })
+    let size = nearest(std.f64.min(wide.to_f64() / 38.0, band.to_f64() / 33.0) * 4.0).to_f64() / 4.0
+    let slide = (1.0 - ease(t / 0.45)) * wide.to_f64()
+    for slot: i64 in 0..count {
+        let side = fight.sides[slot.to_u64()]
+        let is_left = slot % 2 == 1
+        let x = slot * wide + wide / 2 + nearest(if is_left { slide } else { -slide }) + nearest(if is_left { 3.0 * size } else { -3.0 * size })
+        let rig = Rig { x, y: band + nearest(18.0 * size), is_left, scale: std.f64.max(size, 0.5), time: t + slot.to_f64() * 0.7 }
+        draw_boxer(mut c, rig, side.who, Act { pose: Stance.Guard.pose().alive(t * 0.9 + slot.to_f64() * 0.31, 0.8) })
+    }
+    c.fill(0, band, c.w, c.h - band, BOARD)
+    for slot: i64 in 0..count {
+        let corner = Corner.of_slot(slot.to_u64()).hex()
+        if scale > 0 && t > 0.4 { c.big(names[slot.to_u64()], slot * wide + wide / 2, band + 3, scale, Lettering { top: 0xFFFFFF, bottom: corner }) }
+    }
+    if count == 2 && t > 0.3 {
+        let vs = std.num.max(big_scale("VS", wide / 2, 5), 1)
+        c.big("VS", c.w / 2, band / 2 - vs * 3, if t < 0.38 { vs + 1 } else { vs }, Lettering { top: 0xFFFFFF, bottom: 0xFFC9A8 })
+    }
+    c.show(mut g, 0, 0, 0)
+    write_forms(mut g, fight, forms, ((band + letters) / 2).to_u64(), wide.to_u64(), scale == 0, t)
+}
+
+/// The lines under the names. They come up one after the other.
+priv fn write_forms(mut g: terminal.Grid, fight: Fight, forms: Vec<Form>, row: u64, wide: u64, is_named: bool, t: f64) {
+    for slot: u64 in 0..fight.sides.len() {
+        let x = slot * wide + 1
+        let corner = Corner.of_slot(slot).hex()
+        if is_named { put_middle(mut g, x, wide - 2, row - 1, fight.sides[slot].name, ink_bold(corner, BOARD)) }
+        if slot >= forms.len() { continue }
+        if t > 0.8 { put_middle(mut g, x, wide - 2, row, forms[slot].record, ink_bold(BONE, BOARD)) }
+        if t > 1.1 { put_middle(mut g, x, wide - 2, row + 1, forms[slot].pace, ink(CHALK, BOARD)) }
+    }
+    let cols = g.cols
+    if t > 1.4 && forms.any({ f => !f.pace.is_empty() }) { put_middle(mut g, 0, cols, row + 3, "from your own races on this computer", ink(0x8F7A7C, BOARD)) }
+}
+
+/// Turning rays in each corner's colour, with a slanted edge between neighbours.
+priv fn draw_rays(mut c: Canvas, count: i64, band: i64, t: f64) {
+    let wide = c.w / count
+    for y: i64 in 0..band {
+        let lean = nearest((band / 2 - y).to_f64() * 0.35)
+        for x: i64 in 0..c.w {
+            let slot = std.num.clamp((x - lean) / wide, 0, count - 1)
+            let edge = (x - lean) - slot * wide
+            let is_seam = slot > 0 && edge >= 0 && edge < 2
+            if is_seam { c.put(x, y, 0xFFF3DC); continue }
+            let leather = Corner.of_slot(slot.to_u64()).leather()
+            let turn = turn_of((x - slot * wide - wide / 2).to_f64(), (y - band * 6 / 10).to_f64())
+            let is_bright = wave(turn * 18.0 + t * 0.12) > 0.0
+            let color = if is_bright { mix(leather.base, leather.dark, 60) } else { mix(leather.base, leather.dark, 150) }
+            c.put(x, y, mix(color, 0x12060C, strength(0.55 * y.to_f64() / band.to_f64() + 0.1)))
+        }
+    }
+}

@@ -1,0 +1,53 @@
+/// The newest lines from each agent's terminal, for the strips under the ring. They are the agent's
+/// own words, cut to fit and otherwise untouched.
+namespace bloodsport
+
+/// How far up from the bottom an agent's input box is looked for.
+priv const INPUT_ROWS: u64 = 10
+
+/// A row without the box it sits in.
+priv fn unboxed(row: str) -> str {
+    let text = row.trim().clone()
+    for side in ["│", "┃", "║"] {
+        if text.starts_with(side) { text = text[side.len()..text.len()].trim().clone() }
+        if text.ends_with(side) { text = text[0..text.len() - side.len()].trim().clone() }
+    }
+    text
+}
+
+/// Whether a row is only a line across the screen, or the top or bottom of a box.
+priv fn is_rule(row: str) -> bool { row.contains("──────") || row.contains("━━━━━━") || row.contains("══════") || row.contains("▀▀▀▀▀▀") || row.contains("▄▄▄▄▄▄") }
+
+/// Whether a row is where the agent waits for you to type.
+priv fn is_prompt(row: str) -> bool { row == ">" || row.starts_with("> ") || row.starts_with("❯") || row.starts_with("›") }
+
+/// The last `count` rows worth reading, oldest first: no blank rows, no boxes, and nothing from the
+/// agent's input box down, unless that leaves nothing.
+pub fn latest_lines(rows: Vec<str>, count: u64) -> Vec<str> {
+    let clean: Vec<str> = [unboxed(r) for r in rows]
+    let filled = clean.len()
+    while filled > 0 && clean[filled - 1].is_empty() { filled -= 1 }
+    let end = filled
+    for back: u64 in 0..std.num.min(INPUT_ROWS, filled) {
+        if is_prompt(clean[filled - 1 - back]) { end = filled - 1 - back; break }
+    }
+    let above = pick_lines(clean, end, count)
+    if above.is_empty() { pick_lines(clean, filled, count) } else { above }
+}
+
+priv fn pick_lines(clean: Vec<str>, end: u64, count: u64) -> Vec<str> {
+    let found: Vec<str> = []
+    let i = end
+    while i > 0 && found.len() < count {
+        i -= 1
+        if !clean[i].is_empty() && !is_rule(clean[i]) { found.push(clean[i].clone()) }
+    }
+    found.reverse()
+    found
+}
+
+/// The newest lines on `p`'s screen.
+pub fn Pane.latest(p: Pane, count: u64) -> Vec<str> {
+    let rows: Vec<str> = [p.term.row_text(r) for r: u64 in 0..p.term.rows()]
+    latest_lines(rows, count)
+}

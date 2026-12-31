@@ -53,12 +53,22 @@ mux new-session -d -s race -x 140 -y 36 -c "$repo" /bin/sh
 mux send-keys -t race "clear; '$bin' 'make add work' --agents 'fast=$agents/fast.sh,slow=$agents/slow.sh' --check 'grep -q \"a + b\" calc.js'" Enter
 expect "Start the race? [Y/n]" 50
 mux send-keys -t race Enter
-expect "BLOODSPORT  make add work" 50
+expect "any key skips this" 50
+mux send-keys -t race Space
+expect "ROUND 1" 20
+expect "“make add work”" 10
+mux send-keys -t race t
+expect "BLOODSPORT  make add work" 20
 expect "Fast agent" 30
 expect "thinking step 2" 30
+mux send-keys -t race t
+expect "t  terminals" 20
 expect "✗ failed (1)" 80
-expect "FAST WINS" 100
-expect "1st fast" 10
+expect "ROUND 2" 50
+expect "FAST WINS" 130
+expect "1 FAST  1st" 10
+expect "keep fast" 10
+if [ -n "${E2E_RING:-}" ]; then mux capture-pane -t race -N -e -p > "$E2E_RING"; fi
 
 mux send-keys -t race Enter
 mux send-keys -t race -l "good work"

@@ -13,6 +13,8 @@ pub enum Command {
     FocusPrev,
     Focus { slot: u64 },
     ToggleZoom,
+    /// Between the ring and the agents' terminals.
+    ToggleRing,
     ShowDiff,
     CloseDiff,
     Keep,
@@ -81,6 +83,7 @@ pub fn watch_command(k: KeyPress) -> Command {
         ui.tokens.KEY_LEFT => .FocusPrev,
         '1' | '2' | '3' | '4' => .Focus { slot: (k.code - '1').to_u64() },
         'z' => .ToggleZoom,
+        't' => .ToggleRing,
         'd' => .ShowDiff,
         'k' => .Keep,
         ui.tokens.KEY_UP => .Scroll { rows: 1 },

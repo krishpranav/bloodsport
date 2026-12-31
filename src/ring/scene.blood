@@ -1,0 +1,85 @@
+/// The ring as a whole screen: the picture, the boards around it, and the intro before it.
+namespace bloodsport
+
+/// Everything the ring view keeps between frames.
+pub struct Ring {
+    pub fight: Fight,
+    pub canvas: Canvas,
+    /// Each agent's newest lines, read again only after it printed.
+    pub strips: Vec<Vec<str>>,
+    pub is_unread: Vec<bool>,
+    pub forms: Vec<Form> = [],
+    /// Reduced motion: nothing flashes, shakes or falls, and there is no intro.
+    pub is_calm: bool = false,
+    /// When the first bell rings.
+    pub bell_ns: u64 = 0,
+    /// Whether the focus has gone to the winner. It goes there once.
+    pub is_crowned: bool = false,
+}
+
+/// Most lines kept for a strip.
+priv const STRIP_LINES: u64 = 24
+
+/// The ring for `race`, without an intro.
+pub fn Ring.new(race: Race) -> Ring {
+    let labels: Vec<str> = [f.agent.label.clone() for f in race.fighters]
+    let count = labels.len()
+    Ring { fight: Fight.new(labels), canvas: Canvas.new(1, 1), strips: Vec.filled(count, []), is_unread: Vec.filled(count, true) }
+}
+
+/// Plays the intro first, then the bell.
+pub fn Ring.open_with_intro(mut r: Ring) {
+    if r.is_calm { return }
+    r.ring_bell(intro_length(r.fight.sides.len()))
+}
+
+/// Has the first bell ring at `at_ns`, in place of when it would have.
+priv fn Ring.ring_bell(mut r: Ring, at_ns: u64) {
+    r.bell_ns = at_ns
+    r.fight.cues = r.fight.cues.filter({ c => !(c.effect is .Go) && c.effect != .Bell { number: 1 } })
+    r.fight.show(at_ns, .Bell { number: 1 })
+    r.fight.show(at_ns + ms(900), .Go)
+}
+
+pub fn Ring.is_intro(r: Ring, now_ns: u64) -> bool { now_ns < r.bell_ns }
+
+/// Ends the intro at once.
+pub fn Ring.skip_intro(mut r: Ring, now_ns: u64) { if r.is_intro(now_ns) { r.ring_bell(now_ns) } }
+
+/// Draws one frame of the ring view.
+pub fn draw_ring(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: View, mut ring: Ring, now_ns: u64) {
+    terminal.hide_cursor(mut g)
+    if ring.is_intro(now_ns) {
+        draw_intro(mut g, mut ring.canvas, race, ring.fight, ring.forms, now_ns, ring.is_calm)
+    } else {
+        draw_fight(mut g, race, mut panes, view, mut ring, now_ns)
+    }
+    if view.dialog is .Some(d) {
+        let cols = g.cols
+        let rows = g.rows
+        draw_dialog(mut g, cols, rows, d)
+    }
+}
+
+priv fn draw_fight(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: View, mut ring: Ring, now_ns: u64) {
+    let l = RingLayout.of(g.cols, g.rows)
+    ring.canvas.fit(l.cols, l.stage_rows * 2)
+    let s = Stage.of(ring.canvas.w, ring.canvas.h)
+    ring.fight.draw(mut ring.canvas, s, now_ns, ring.is_calm)
+    let (dx, dy) = if ring.is_calm { (0i64, 0i64) } else { ring.fight.shake_at(now_ns) }
+    ring.canvas.show(mut g, l.stage, dx, dy)
+    draw_apron(mut g, l.desk - 1, race)
+    if ring.fight.champion is .Some(slot) {
+        let middle = std.num.clamp(s.mid + s.px(ring.fight.sides[slot].track.at(now_ns).x), 0, s.w - 1).to_u64()
+        draw_card(mut g, l, race, view, ring.fight, middle, s.px(17.0).to_u64(), now_ns)
+    }
+    for slot: u64 in 0..panes.len() {
+        if !ring.is_unread[slot] { continue }
+        ring.strips[slot] = panes[slot].latest(STRIP_LINES)
+        ring.is_unread[slot] = false
+    }
+    draw_hud(mut g, race, view, ring.fight, now_ns)
+    draw_desk(mut g, l.desk, race, ring.fight, now_ns)
+    draw_strips(mut g, l, ring.strips)
+    draw_footer(mut g, terminal.rect(0, l.rows - 1, l.cols, 1), race, view, now_ns)
+}
