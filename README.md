@@ -27,9 +27,6 @@ You read the winner's diff and decide whether to keep it.
 
 ## Install
 
-The first release isn't out yet, so for now [build it from source](#build-from-source).
-After that, this will be enough:
-
 ```sh
 curl -fsSL https://raw.githubusercontent.com/krishpranav/bloodsport/main/install.sh | sh
 bloodsport demo
