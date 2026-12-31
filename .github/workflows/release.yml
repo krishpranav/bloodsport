@@ -22,7 +22,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Check that the tag and the package agree
-        run: grep -q "version: \"${GITHUB_REF_NAME#v}\"" package.blood
+        run: |
+          grep -q "version: \"${GITHUB_REF_NAME#v}\"" package.blood
       - name: Install tmux and clang
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
@@ -63,7 +64,9 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ matrix.platform }}
-      - run: command -v tmux || { [ "$RUNNER_OS" = macOS ] && brew install --quiet tmux; } || { sudo apt-get update -qq && sudo apt-get install -y -qq tmux; }
+      - name: Install tmux
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install --quiet tmux; else sudo apt-get update -qq && sudo apt-get install -y -qq tmux; fi
       - run: scripts/test-install.sh bloodsport-${{ matrix.platform }}.tar.gz
       - run: tar -xzf bloodsport-${{ matrix.platform }}.tar.gz bloodsport && scripts/e2e-demo.sh ./bloodsport
 
