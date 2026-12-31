@@ -5,7 +5,7 @@ test "a prepared race has one clean worktree per agent and leaves the repository
         let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let repo = seed_repo(tmp.path())?
-        let id = new_race_id(repo.root)
+        let id = claim_race_id(repo.root)?
         let race = prepare_race(repo, id, "t", .None, parse_agents("claude,codex,codex", "t")?)?
         assert race.fighters.len() == 3
         for f in race.fighters {
@@ -13,7 +13,6 @@ test "a prepared race has one clean worktree per agent and leaves the repository
             assert measure(f.path, race.base)?.files == 0
         }
         assert !Repo.open(repo.root)?.is_dirty
-        assert new_race_id(repo.root) != id || id.len() > 0
     }
 }
 
@@ -42,5 +41,20 @@ test "a check reports passes, exit codes and timeouts, and saves its output" {
         let before = std.perf.now_ns()
         assert run_check(tmp.path(), "sleep 30 & sleep 30", log, NS_PER_SEC * 60, { => true })? == .TimedOut
         assert std.perf.now_ns() - before < NS_PER_SEC * 5
+    }
+}
+
+test "races started in the same instant each get a folder of their own" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let tries: Vec<u64> = [n for n: u64 in 0..16]
+        let ids = std.tasks.par_map(tries, { _ => (try claim_race_id(root)).ok() ?? "none" })
+        for i in 0..ids.len() {
+            assert is_race_id(ids[i]) && std.sys.Fs.exists("$root/$HOME_DIR/races/${ids[i]}")?
+            for j in 0..i { assert ids[i] != ids[j] }
+        }
+        assert std.sys.Fs.read_text("$root/$HOME_DIR/.gitignore")? == "*\n"
     }
 }

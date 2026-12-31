@@ -25,6 +25,8 @@ pub struct View {
     pub is_ring: bool = false,
     /// Whether this terminal has the colours the ring needs.
     pub can_ring: bool = false,
+    /// Whose corner the show has cut to by itself, because that agent needs you.
+    pub visit: Option<u64> = .None,
 }
 
 /// A status as words with a mark, and its colour.
@@ -224,6 +226,12 @@ priv fn draw_footer(mut g: terminal.Grid, area: ui.tokens.Area, race: Race, view
     terminal.clear_rect(mut g, area, ink(INK, RAISED))
     let y = area.y.to_u64()
     let right = area.right()
+    let scene = view.scene(g.cols, g.rows, race.fighters.len())
+    // The show brought you here to answer, so how to do that comes before any message.
+    if scene is .Corner { .. } && !view.is_typing {
+        put_hints(mut g, 1, right, y, [KeyHint { key: "enter", label: "answer" }, KeyHint { key: "esc", label: "back to the fight" }], RAISED)
+        return
+    }
     if view.note is .Some(note) && now_ns < note.1 {
         let _ = put_text(mut g, 1, y, right - 2, note.0, ink(WARN, RAISED))
         return
@@ -241,11 +249,15 @@ priv fn draw_footer(mut g: terminal.Grid, area: ui.tokens.Area, race: Race, view
         ], RAISED)
         return
     }
-    if view.shows_ring(g.cols, g.rows) {
-        put_hints(mut g, 1, right, y, [
-            KeyHint { key: "enter", label: "type" }, KeyHint { key: "tab", label: "next" }, KeyHint { key: "t", label: "terminals" },
-            KeyHint { key: "d", label: "diff" }, KeyHint { key: "k", label: "keep" }, KeyHint { key: "q", label: "quit" },
-        ], RAISED)
+    if scene is .Ring {
+        let hints: Vec<KeyHint> = [KeyHint { key: "enter", label: "type" }]
+        if race.fighters[view.focus].can_retry() { hints.push(KeyHint { key: "r", label: "send it the failure" }) }
+        hints.push(KeyHint { key: "tab", label: "next" })
+        hints.push(KeyHint { key: "t", label: "terminals" })
+        hints.push(KeyHint { key: "d", label: "diff" })
+        hints.push(KeyHint { key: "k", label: "keep" })
+        hints.push(KeyHint { key: "q", label: "quit" })
+        put_hints(mut g, 1, right, y, hints, RAISED)
         return
     }
     let zoom = KeyHint { key: "z", label: if view.is_zoomed { "show all" } else { "zoom" } }
@@ -295,9 +307,25 @@ pub fn View.layout(view: View, cols: u64, rows: u64, count: u64) -> Layout {
     Layout.compute(cols, rows, count, if view.is_zoomed { .Some(view.focus) } else { .None })
 }
 
-/// Whether the ring is what's on screen now. Typing and reading a diff happen elsewhere.
-pub fn View.shows_ring(view: View, cols: u64, rows: u64) -> bool {
-    view.is_ring && view.can_ring && !view.is_typing && view.review.is_none() && ring_fits(cols, rows)
+/// What fills the screen.
+@derive(Copy, Eq, Show)
+pub enum Scene {
+    /// The agents' terminals, or a diff.
+    Terminals,
+    Ring,
+    /// One agent's terminal beside its fighter.
+    Corner { at: CornerLayout },
+}
+
+/// The scene for `count` agents on a `cols` by `rows` screen. Without room for a corner, typing
+/// happens among the terminals.
+pub fn View.scene(view: View, cols: u64, rows: u64, count: u64) -> Scene {
+    if !view.is_ring || !view.can_ring || view.review.is_some() || !ring_fits(cols, rows) { return .Terminals }
+    let guest: Option<u64> = if view.is_typing { .Some(view.focus) } else { view.visit }
+    let .Some(slot) = guest else { return .Ring }
+    let .Some(box) = view.layout(cols, rows, count).pane_of(slot) else { return .Terminals }
+    if CornerLayout.of(cols, rows, box) is .Some(at) { return .Corner { at } }
+    if view.is_typing { .Terminals } else { .Ring }
 }
 
 /// Draws one frame. `now_ns` counts from the start of the race.

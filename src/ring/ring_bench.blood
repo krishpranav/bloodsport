@@ -41,7 +41,7 @@ pub fn bench_ring_cells(mut b: std.perf.Bencher) -> u64 {
     let g = terminal.new_grid(160, 38)
     let total = 0u64
     while b.step() {
-        c.show(mut g, 0, 0, 0)
+        c.show(mut g, 0, 0, 0, 0)
         total = total.wrapping_add(g.cols)
     }
     total

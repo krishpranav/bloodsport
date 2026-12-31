@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Starts the way Kimi does: asks to trust the folder, then shows an input box. It takes no task as an
+argument. Everything it is sent goes to $KIMI_LOG, so a test can see that nobody but the user answers."""
+import os, select, sys, termios, tty
+
+if len(sys.argv) > 1:
+    sys.exit("error: unknown command")
+before = termios.tcgetattr(0)
+tty.setraw(0)
+state, box = "trust", ""
+
+
+def paint():
+    if state == "trust":
+        text = " Trust this project?\r\n\r\n  ❯ Trust and continue\r\n    Exit\r\n"
+    elif state == "ready":
+        text = " Welcome\r\n ╭" + "─" * 60 + "╮\r\n │ > " + box.ljust(56) + " │\r\n ╰" + "─" * 60 + "╯\r\n"
+    else:
+        text = " ● Got the task: " + state + "\r\n"
+    os.write(1, ("\x1b[2J\x1b[H" + text).encode())
+
+
+os.write(1, b"\x1b[?2004h")
+paint()
+with open(os.environ["KIMI_LOG"], "a") as log:
+    while True:
+        select.select([0], [], [])
+        got = os.read(0, 4096)
+        if not got or got == b"\x03":
+            break
+        log.write(f"{'trust' if state == 'trust' else 'ready'} {got!r}\n")
+        log.flush()
+        if got.startswith(b"\x1b[200~"):
+            if state == "ready":
+                box = got[6:].split(b"\x1b[201~")[0].decode()
+                paint()
+        elif got == b"\r":
+            if state == "trust":
+                state = "ready"
+            elif box:
+                state = box
+            paint()
+termios.tcsetattr(0, termios.TCSADRAIN, before)

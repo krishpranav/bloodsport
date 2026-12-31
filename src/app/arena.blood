@@ -22,6 +22,8 @@ pub struct Link {
     pub redraw_until_ns: u64 = 0,
     /// The size the agent should be told about.
     pub new_size: Option<(u64, u64)> = .None,
+    /// A message being put into the agent's input box.
+    pub mail: Option<Delivery> = .None,
 }
 
 pub struct Arena {
@@ -48,7 +50,8 @@ pub fn Arena.new(move race: Race, cols: u64, rows: u64) -> Arena {
     for slot in 0..count {
         let (w, h) = arena.pane_size(slot)
         arena.panes.push(Pane.new(w, h))
-        arena.links.push(Link { outbox: std.bytes.Bytes.new() })
+        let mail: Option<Delivery> = match arena.race.fighters[slot].agent.first_message { .Some(text) => .Some(Delivery { text: text.clone(), is_patient: true }), .None => .None }
+        arena.links.push(Link { outbox: std.bytes.Bytes.new(), mail })
     }
     arena
 }
@@ -81,8 +84,10 @@ pub fn Arena.resize(mut a: Arena, cols: u64, rows: u64, now_ns: u64) {
     fit_panes(mut a, now_ns)
 }
 
+pub fn Arena.scene(a: Arena) -> Scene { a.view.scene(a.cols, a.rows, a.panes.len()) }
+
 /// Whether the ring is on screen now.
-pub fn Arena.shows_ring(a: Arena) -> bool { a.view.shows_ring(a.cols, a.rows) }
+pub fn Arena.shows_ring(a: Arena) -> bool { a.scene() is .Ring }
 
 /// Records that the agent at `slot` ended with `code`.
 pub fn Arena.agent_exited(mut a: Arena, slot: u64, code: u32) {
@@ -172,6 +177,11 @@ pub fn Arena.on_event(mut a: Arena, move ev: Event, now_ns: u64) {
             refresh_diff(mut a, slot)
         },
         .DiffReady { slot, tree, lines } => show_diff(mut a, slot, tree, move lines),
+        .CheckRead { slot, tail } => {
+            let text = failure_message(a.race.check ?? "", a.race.fighters[slot].verdict, tail)
+            // The agent may have gone back to work by itself in the meantime.
+            if a.race.fighters[slot].can_retry() { a.links[slot].mail = .Some(Delivery { text }) }
+        },
         .Kept { slot } => {
             a.kept = .Some(slot)
             a.is_over = true
@@ -238,6 +248,17 @@ priv fn toggle_ring(mut a: Arena, now_ns: u64) {
     }
 }
 
+/// Asks for the end of the failed check's output, to send it to the agent at `slot`.
+priv fn send_failure(mut a: Arena, slot: u64, now_ns: u64) {
+    let label = a.race.fighters[slot].agent.label.clone()
+    if !a.race.fighters[slot].can_retry() {
+        a.say("$label has no failed check to send back", now_ns)
+    } else if a.links[slot].mail.is_none() {
+        a.desk.push(.ReadCheck { slot, log: check_log(a.race.fighters[slot].path) })
+        a.say("sending $label what its check printed", now_ns)
+    }
+}
+
 /// Carries out a command. While a diff is open, moving around moves the diff.
 pub fn Arena.run_command(mut a: Arena, cmd: Command, now_ns: u64) {
     if a.view.review.is_some() && run_review_command(mut a, cmd, now_ns) { return }
@@ -266,11 +287,28 @@ pub fn Arena.run_command(mut a: Arena, cmd: Command, now_ns: u64) {
         .ScrollToEnd => a.panes[focus].term.scroll(.Bottom),
         .ShowDiff => open_diff(mut a, focus),
         .Keep => ask_keep(mut a, focus, now_ns),
+        .SendFailure => send_failure(mut a, focus, now_ns),
         .Quit => ask_stop(mut a),
         .CloseDiff | .NextFile | .PrevFile | .Sideways { .. } | .ScrollToStart => (),
         .Yes => answer(mut a, true, now_ns),
         .No => answer(mut a, false, now_ns),
     }
+}
+
+/// Ends the show's own cut to a corner.
+priv fn end_visit(mut a: Arena) {
+    a.ring.visit = .None
+    a.view.visit = .None
+}
+
+/// Keys while the show has cut to the corner of the agent at `slot`: enter answers that agent, escape
+/// goes back, and everything else goes back and does what it always does.
+priv fn on_visit_key(mut a: Arena, k: KeyPress, slot: u64, now_ns: u64) {
+    if k.kind == terminal.KEY_RELEASE { return }
+    end_visit(mut a)
+    if k.code == ui.tokens.KEY_ESCAPE { return }
+    if watch_command(k) is .StartTyping { set_focus(mut a, slot, now_ns) }
+    a.run_command(watch_command(k), now_ns)
 }
 
 /// Handles one key press.
@@ -284,6 +322,8 @@ pub fn Arena.on_key(mut a: Arena, k: KeyPress, now_ns: u64) {
         if watch_command(k) is .Quit { a.run_command(.Quit, now_ns) }
     } else if a.view.review.is_some() {
         a.run_command(review_command(k), now_ns)
+    } else if a.scene() is .Corner { at } && !a.view.is_typing {
+        on_visit_key(mut a, k, at.panel.slot, now_ns)
     } else if !a.view.is_typing {
         a.run_command(watch_command(k), now_ns)
     } else if k.stops_typing() {
@@ -323,8 +363,18 @@ pub fn Arena.on_mouse(mut a: Arena, kind: u8, button: u8, mods: u8, col: u64, ro
         if kind == terminal.MOUSE_PRESS { on_ring_click(mut a, col, now_ns) }
         return
     }
-    let hit = a.view.layout(a.cols, a.rows, a.panes.len()).pane_at(col, row)
     let is_click = kind == terminal.MOUSE_PRESS
+    let corner: Option<PaneBox> = match a.scene() { .Corner { at } => .Some(at.panel), _ => .None }
+    if corner is .Some(p) && !a.view.is_typing {
+        if !is_click { return }
+        end_visit(mut a)
+        if p.body.contains(col, row) { set_focus(mut a, p.slot, now_ns); a.run_command(.StartTyping, now_ns) }
+        return
+    }
+    let hit: Option<PaneBox> = match corner {
+        .Some(p) => if p.title.contains(col, row) || p.body.contains(col, row) { .Some(p) } else { .None },
+        .None => a.view.layout(a.cols, a.rows, a.panes.len()).pane_at(col, row),
+    }
     let .Some(p) = hit else {
         if is_click { set_typing(mut a, false) }
         return
@@ -357,6 +407,7 @@ pub fn Arena.on_mouse(mut a: Arena, kind: u8, button: u8, mods: u8, col: u64, ro
 /// card are about the winner's work.
 priv fn follow_race(mut a: Arena, now_ns: u64) {
     a.ring.fight.follow(a.race, now_ns)
+    a.view.visit = a.ring.corner_visit(now_ns)
     if a.ring.is_crowned || !a.ring.fight.is_won(now_ns) { return }
     a.ring.is_crowned = true
     if a.shows_ring() && a.ring.fight.champion is .Some(slot) { set_focus(mut a, slot, now_ns) }
@@ -365,9 +416,9 @@ priv fn follow_race(mut a: Arena, now_ns: u64) {
 /// Draws the arena onto `g`.
 pub fn Arena.draw(mut a: Arena, mut g: terminal.Grid, now_ns: u64) {
     follow_race(mut a, now_ns)
-    if a.view.shows_ring(g.cols, g.rows) {
-        draw_ring(mut g, a.race, mut a.panes, a.view, mut a.ring, now_ns)
-    } else {
+    if a.view.scene(g.cols, g.rows, a.panes.len()) is .Terminals {
         draw_race(mut g, a.race, mut a.panes, a.view, now_ns)
+    } else {
+        draw_ring(mut g, a.race, mut a.panes, a.view, mut a.ring, now_ns)
     }
 }

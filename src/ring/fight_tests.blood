@@ -77,6 +77,13 @@ test "a failed check is held back until the swing has been seen, then it's a kno
     assert said(b.fight, 7420) == "Claude's check failed with exit code 1. Claude is down. First knockdown of the night."
     // Nobody got up, so after the count it's the stool.
     assert b.stance(0, 14_500) == .Sit && b.fight.sides[0].downs == 1 && b.fight.round == 1
+    // By then the announcer has said how to send it back in, once.
+    b.tick(ms(12_000))
+    assert said(b.fight, 12_000).starts_with("Claude's check failed")
+    b.tick(ms(14_500))
+    b.tick(ms(14_600))
+    assert said(b.fight, 14_500) == "Claude is on the stool. Press 1, then r, to send it what the check printed."
+    assert b.fight.calls.filter({ c => c.text.contains("on the stool") }).len() == 1
 }
 
 test "a fighter whose agent goes back to work gets up, and a new round begins" {
@@ -88,6 +95,9 @@ test "a fighter whose agent goes back to work gets up, and a new round begins" {
     assert b.fight.sides[0].mode == .Fighting && b.fight.round == 2
     assert b.stance(0, 11_500) == .Guard && !b.fight.has(.Count { slot: 0 })
     assert said(b.fight, 10_400) == "Claude is back up. Round 2."
+    // It got up by itself, so nobody needs to be told how to send it back in.
+    b.work(0, 10_500, 16_000)
+    assert !b.fight.calls.any({ c => c.text.contains("on the stool") })
 }
 
 test "the passing check is the knockout" {

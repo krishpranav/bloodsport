@@ -1,0 +1,98 @@
+namespace bloodsport
+
+priv const SEC3: u64 = NS_PER_SEC
+priv const TASK: str = "fix the login bug so that expired sessions work"
+
+/// Two agents, the second of them told its task once it runs.
+priv fn mail_arena() -> Arena {
+    let race = Race { id: "r", task: TASK, check: .Some("npm test"), base: "b", fighters: [] }
+    race.fighters.push(Fighter.new(Agent { label: "claude", slug: "claude", program: "claude", args: [] }, "/x"))
+    race.fighters.push(Fighter.new(Agent { label: "kimi", slug: "kimi", program: "kimi", args: [], first_message: .Some(TASK) }, "/y"))
+    Arena.new(move race, 140, 42)
+}
+
+priv fn prints(mut a: Arena, slot: u64, text: str, now_ns: u64) {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    a.on_event(.Output { slot, bytes }, now_ns)
+}
+
+/// What was sent to `slot` since the last look.
+priv fn sent(mut a: Arena, slot: u64) -> str {
+    let text = std.text.from_utf8_lossy(a.links[slot].outbox.view_of())
+    a.links[slot].outbox.clear()
+    text
+}
+
+test "an agent that takes no task at start gets it once its input box is there" {
+    let a = mail_arena()
+    a.deliver(SEC3)
+    assert sent(mut a, 1).is_empty()
+    prints(mut a, 1, "\x1b[?2004hWelcome\r\n│ > ", SEC3)
+    a.deliver(SEC3 + 100_000_000)
+    assert sent(mut a, 1).is_empty()
+    a.deliver(2 * SEC3)
+    assert sent(mut a, 1) == "\x1b[200~$TASK\x1b[201~"
+    // Enter waits until the text is there.
+    a.deliver(2 * SEC3 + 500_000_000)
+    assert sent(mut a, 1).is_empty()
+    prints(mut a, 1, "fix the login bug so\r\n│   that expired sessions work", 2 * SEC3 + 600_000_000)
+    a.deliver(3 * SEC3)
+    assert sent(mut a, 1) == "\r" && a.links[1].mail.is_none()
+    a.deliver(9 * SEC3)
+    assert sent(mut a, 1).is_empty() && sent(mut a, 0).is_empty()
+}
+
+test "a question on screen is never answered with enter, and the task follows once you did" {
+    let a = mail_arena()
+    prints(mut a, 1, "\x1b[?2004hTrust this project?\r\n > Trust and continue\r\n   Exit", SEC3)
+    let all = ""
+    for tenth: u64 in 10..120 {
+        a.deliver(tenth * SEC3 / 10)
+        all.push(sent(mut a, 1))
+    }
+    assert all == "\x1b[200~$TASK\x1b[201~" && !all.contains("\r")
+    assert (a.view.note ?? ("", 0)).0.contains("kimi isn't ready for the task")
+    prints(mut a, 1, "\x1b[2J\x1b[H│ > ", 12 * SEC3)
+    a.deliver(13 * SEC3)
+    assert sent(mut a, 1).contains(TASK)
+    prints(mut a, 1, "[paste #1 +30 lines]", 13 * SEC3 + 100_000_000)
+    a.deliver(14 * SEC3)
+    assert sent(mut a, 1) == "\r"
+}
+
+test "a message is given up when the agent doesn't take it" {
+    let a = mail_arena()
+    prints(mut a, 0, "\x1b[?2004hAllow this command? [y/n]", SEC3)
+    a.links[0].mail = .Some(Delivery { text: "The check failed, please look at it" })
+    for tenth: u64 in 20..60 { a.deliver(tenth * SEC3 / 10) }
+    assert !sent(mut a, 0).contains("\r") && a.links[0].mail.is_none()
+    assert (a.view.note ?? ("", 0)).0.contains("claude didn't take the message")
+}
+
+test "without paste support a message goes as one line" {
+    let a = mail_arena()
+    prints(mut a, 0, "> ", SEC3)
+    a.links[0].mail = .Some(Delivery { text: "It failed:\n\n  one\n  two\n" })
+    a.deliver(2 * SEC3)
+    assert sent(mut a, 0) == "It failed: / one / two\r"
+}
+
+test "a text already on screen doesn't count as shown" {
+    assert echoes_of(["│ > fix the login      │", "│   bug so that it     │"], "fix the login bug so that") == 1
+    let d = Delivery { text: "x", pasted: .Some((0, 1)) }
+    assert d.next(1, 0, SEC3) == .Wait && d.next(2, 0, SEC3) == .Enter && d.next(1, 0, 3 * SEC3) == .Refused
+}
+
+test "the end of a check's output is cut to size and has no terminal codes" {
+    assert tail_of("\x1b[31mFAIL\x1b[0m adds\r\n\ttwo\n\n\n") == "FAIL adds\n  two" || tail_of("\x1b[31mFAIL\x1b[0m adds\r\n\n") == "FAIL adds"
+    let long = std.text.join(["line $i" for i: u64 in 0..500], "\n")
+    let tail = tail_of(long)
+    assert tail.ends_with("line 499") && tail.starts_with("line 460")
+    assert tail_of("${"é".repeat(4500)}end") == "${"é".repeat(1998)}end" && tail_of("").is_empty()
+}
+
+test "the message says what failed and how" {
+    assert failure_message("npm test", .Failed { code: 1 }, "2 failing") == "The check `npm test` failed with exit code 1. This is the end of what it printed:\n\n2 failing\n\nPlease fix the code so that it passes."
+    assert failure_message("make", .TimedOut, "").contains("ran out of time and printed nothing")
+}

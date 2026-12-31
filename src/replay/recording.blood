@@ -74,7 +74,7 @@ pub fn Recorder.event(mut r: Recorder, ev: Event, now_ns: u64) {
             put_entry(mut r, now_ns, "checked", slot, std.bytes.of_str(text))
         },
         .JobBroke { slot, why } => put_entry(mut r, now_ns, "broke", slot, std.bytes.of_str(why)),
-        .Closed { .. } | .DiffReady { .. } | .Kept { .. } | .KeepFailed { .. } => (),
+        .Closed { .. } | .DiffReady { .. } | .CheckRead { .. } | .Kept { .. } | .KeepFailed { .. } => (),
     }
 }
 

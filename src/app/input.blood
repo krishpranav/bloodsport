@@ -15,6 +15,8 @@ pub enum Command {
     ToggleZoom,
     /// Between the ring and the agents' terminals.
     ToggleRing,
+    /// Tell the agent what its failed check printed.
+    SendFailure,
     ShowDiff,
     CloseDiff,
     Keep,
@@ -84,6 +86,7 @@ pub fn watch_command(k: KeyPress) -> Command {
         '1' | '2' | '3' | '4' => .Focus { slot: (k.code - '1').to_u64() },
         'z' => .ToggleZoom,
         't' => .ToggleRing,
+        'r' => .SendFailure,
         'd' => .ShowDiff,
         'k' => .Keep,
         ui.tokens.KEY_UP => .Scroll { rows: 1 },

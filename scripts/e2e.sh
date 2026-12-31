@@ -4,8 +4,10 @@
 set -euo pipefail
 
 bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-agents=$(cd "$(dirname "$0")/e2e" && pwd)
 work=$(mktemp -d)
+# A copy of its own, so that finding a leftover agent means this race left it.
+agents=$work/agents
+cp -R "$(cd "$(dirname "$0")/e2e" && pwd)" "$agents"
 repo=$work/repo
 sock=bloodsport-e2e-$$
 

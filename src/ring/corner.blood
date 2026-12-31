@@ -1,0 +1,71 @@
+/// The corner: one agent's own terminal, at the size it always has, beside its fighter on the stool.
+/// It is where you type to an agent, and where the show cuts to when an agent needs you.
+namespace bloodsport
+
+/// Narrowest picture worth showing beside the terminal.
+priv const PICTURE_MIN_COLS: u64 = 36
+/// Rows above the terminal, and below it at least: the scoreboard, then the announcer and the keys.
+priv const CORNER_TOP: u64 = 2
+priv const CORNER_BOTTOM: u64 = 2
+
+/// Where the terminal goes. The picture fills what is to the right of it.
+@derive(Copy, Eq, Show)
+pub struct CornerLayout { pub cols: u64, pub rows: u64, pub panel: PaneBox }
+
+/// The corner for the agent whose terminal is in `box`, or nothing when there's no room for a
+/// picture beside it. The terminal keeps its size, so the agent never has to redraw.
+pub fn CornerLayout.of(cols: u64, rows: u64, box: PaneBox) -> Option<CornerLayout> {
+    let width = box.body.w.to_u64()
+    let height = box.body.h.to_u64()
+    if width + PICTURE_MIN_COLS > cols || CORNER_TOP + 1 + height + CORNER_BOTTOM > rows { return .None }
+    let panel = PaneBox { slot: box.slot, title: terminal.rect(0, CORNER_TOP, width, 1), body: terminal.rect(0, CORNER_TOP + 1, width, height) }
+    .Some(CornerLayout { cols, rows, panel })
+}
+
+/// Draws the whole corner scene.
+pub fn draw_corner(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: View, mut ring: Ring, at: CornerLayout, now_ns: u64) {
+    let slot = at.panel.slot
+    let left = at.panel.body.w.to_u64()
+    terminal.clear_rect(mut g, terminal.rect(0, CORNER_TOP, at.cols, at.rows - CORNER_TOP - 1), ink(CHALK, BOARD))
+    ring.canvas.fit(at.cols - left, (at.rows - CORNER_TOP - CORNER_BOTTOM) * 2)
+    let is_asking = race.fighters[slot].status(now_ns, race.check.is_some()) is .NeedsYou { .. }
+    ring.fight.draw_seat(mut ring.canvas, slot, is_asking, now_ns, ring.is_calm)
+    ring.canvas.show(mut g, left, CORNER_TOP, 0, 0)
+    panes[slot].paint(mut g, at.panel.body)
+    draw_title(mut g, at.panel.title, race, slot, view, panes[slot].term.viewport_offset(), now_ns)
+    if view.is_typing && view.dialog.is_none() {
+        if panes[slot].cursor_in(at.panel.body) is .Some(spot) { terminal.set_cursor(mut g, spot.0, spot.1, true) }
+    }
+    draw_hud(mut g, race, slot, ring.fight, now_ns)
+    draw_desk(mut g, at.rows - CORNER_BOTTOM, race, ring.fight, now_ns)
+    draw_footer(mut g, terminal.rect(0, at.rows - 1, at.cols, 1), race, view, now_ns)
+}
+
+/// A seated figure's size with its stool, in ring units, with room for a question mark beside it.
+priv const SEAT_WIDTH: f64 = 38.0
+priv const SEAT_HEIGHT: f64 = 63.0
+
+/// The close-up view for a picture of `w` by `h` pixels: as large as the whole figure fits.
+pub fn seat_stage(w: i64, h: i64) -> Stage {
+    let size = floor_of(std.f64.clamp(std.f64.min(w.to_f64() / SEAT_WIDTH, h.to_f64() / SEAT_HEIGHT), 0.5, 4.0) * 4.0).to_f64() / 4.0
+    Stage { w, h, scale: size, mid: w / 2, floor: h - nearest(5.0 * size) }
+}
+
+/// Paints the fighter at `slot` close up on its stool, facing its terminal.
+priv fn Fight.draw_seat(f: Fight, mut c: Canvas, slot: u64, is_asking: bool, now_ns: u64, is_calm: bool) {
+    let t = if is_calm { 0.0 } else { seconds(now_ns) }
+    let side = f.sides[slot]
+    let s = seat_stage(c.w, c.h)
+    s.draw(mut c, Mood { light: 0.5, cheer: if is_calm { 0.0 } else { 0.1 } }, t)
+    s.spotlight(mut c, s.mid, 30.0, 0.3)
+    let rig = Rig { time: t, ..s.rig(2.0, 0.0, true) }
+    let pose = Stance.Sit.pose().alive(t * 0.6, 0.7)
+    draw_shadow(mut c, rig, pose.hip.x)
+    draw_stool(mut c, rig, side.who.corner.leather())
+    let face = if is_asking { Face.Asking } else if f.champion == .Some(slot) { Face.Glad } else { Face.Calm }
+    draw_boxer(mut c, rig, side.who, Act { pose, face, bruises: side.downs })
+    if !is_asking { return }
+    let bob = if wave(t * 0.5) > 0.0 { 1i64 } else { 0 }
+    // In the clear space over the gloves, beside even the widest head.
+    c.big("?", std.num.max(s.mid - s.px(22.0), s.px(2.0)), s.floor - s.px(46.0) - bob, std.num.max(nearest(s.scale * 1.4), 1), Lettering { top: 0xFFFFFF, bottom: 0xFFD84A })
+}

@@ -33,7 +33,7 @@ test "a full scoreboard keeps the failed check and the warning, and drops the co
     race.fighters[1].verdict = .Failed { code: 1 }
     for want in [(120u64, "● needs you  ✗ failed (1)  edited 2 tests"), (80, "● needs you  ✗ failed (1)")] {
         let g = terminal.new_grid(want.0, 24)
-        draw_hud(mut g, race, ring_view(), Fight.new(["claude", "codex"]), 134_300 * NS_PER_MS)
+        draw_hud(mut g, race, 0, Fight.new(["claude", "codex"]), 134_300 * NS_PER_MS)
         assert text_row(g, 1).ends_with(want.1)
     }
 }
@@ -80,9 +80,9 @@ test "the board keeps a result to itself until the punch lands" {
     b.race.fighters[0].saw_output(10, ms(60_000))
     b.check(0, 63_000, 100, .Failed { code: 2 })
     let g = terminal.new_grid(140, 42)
-    draw_hud(mut g, b.race, ring_view(), b.fight, ms(63_200))
+    draw_hud(mut g, b.race, 0, b.fight, ms(63_200))
     assert text_row(g, 1).contains("checking") && !text_row(g, 1).contains("failed") && !text_row(g, 1).contains("knockdown")
-    draw_hud(mut g, b.race, ring_view(), b.fight, b.fight.sides[0].told_ns)
+    draw_hud(mut g, b.race, 0, b.fight, b.fight.sides[0].told_ns)
     assert text_row(g, 1).contains("✗ failed (2)") && b.fight.sides[0].told_ns >= ms(63_000) + SWING_NS
 }
 

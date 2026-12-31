@@ -25,7 +25,7 @@ test "a missing or empty task is explained, and blank options count as absent" {
     provide { std.sys.SystemEnv, std.sys.SystemFs } {
         let why = try { let _ = plan_race(.None, .Some("a=true,b=true"), .None, .None)?; "" } catch { BadInput { why } => why }
         assert why.contains("say what the agents should do")
-        let p = plan_race(.Some("go"), .Some("a=true,b=true"), .Some("  "), .Some(""))?
+        let p = plan_race(.Some("fix it"), .Some("a=true,b=true"), .Some("  "), .Some(""))?
         assert p.check.is_none()
         assert p.setup.is_none()
     }

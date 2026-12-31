@@ -94,8 +94,9 @@ priv fn work_bits(f: Fighter, side: Side, has_check: bool, now_ns: u64) -> Vec<B
     bits
 }
 
-/// The scoreboard: names and work left and right, round and clock between them.
-pub fn draw_hud(mut g: terminal.Grid, race: Race, view: View, fight: Fight, now_ns: u64) {
+/// The scoreboard: names and work left and right, round and clock between them. The part of the
+/// fighter at `focus` is lit.
+pub fn draw_hud(mut g: terminal.Grid, race: Race, focus: u64, fight: Fight, now_ns: u64) {
     let cols = g.cols
     let count = race.fighters.len()
     terminal.clear_rect(mut g, terminal.rect(0, 0, cols, 2), ink(BONE, BOARD))
@@ -103,7 +104,7 @@ pub fn draw_hud(mut g: terminal.Grid, race: Race, view: View, fight: Fight, now_
     for slot: u64 in 0..count {
         let (x, width) = hud_cell(cols, slot, count)
         let corner = Corner.of_slot(slot).hex()
-        let is_focused = view.focus == slot && count > 1
+        let is_focused = focus == slot && count > 1
         let bg = if is_focused { blend(BOARD, corner, 34) } else { BOARD }
         terminal.clear_rect(mut g, terminal.rect(x, 0, width, 2), ink(BONE, bg))
         let name: Vec<Bit> = [Bit { text: "${slot + 1} ${std.text.ascii_upper_str(race.fighters[slot].agent.label)}", color: if is_focused { 0xFFFFFF } else { corner }, rank: 0, is_bold: true }]

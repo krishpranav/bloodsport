@@ -148,6 +148,9 @@ pub fn Fighter.start_job(mut f: Fighter, job: Job, now_ns: u64) {
     }
 }
 
+/// Whether the last check failed and nothing has changed since, so the agent could be told about it.
+pub fn Fighter.can_retry(f: Fighter) -> bool { f.exit_code.is_none() && f.verdict is .Failed { .. } | .TimedOut }
+
 /// Records that the check command itself has started.
 pub fn Fighter.check_started(mut f: Fighter, now_ns: u64) { f.verdict = .Running { since_ns: now_ns } }
 

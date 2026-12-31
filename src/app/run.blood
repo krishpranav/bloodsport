@@ -94,6 +94,7 @@ priv fn flush_outbox(mut p: pty.Pty, mut l: Link) needs { pty.PtySys, std.os.Lib
 
 /// Carries out what the arena decided: input, resizes, exits and background jobs.
 priv fn apply_arena(mut a: Arena, mut ptys: Vec<pty.Pty>, lines: Lines, mut rec: Recorder, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+    a.deliver(now_ns)
     for slot: u64 in 0..ptys.len() {
         if a.links[slot].new_size is .Some(size) {
             a.links[slot].new_size = .None
@@ -183,9 +184,10 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
             if !rec.flush(false) { a.say("recording stopped: it couldn't be written", now - started) }
             is_stale = true
         }
-        // The ring moves to its own beat, so output on its own doesn't call for a frame.
-        let is_ring = a.shows_ring()
-        is_stale = is_stale || (if is_ring { now >= next_ring } else { handled > 0 })
+        // The ring moves to its own beat, so output on its own doesn't call for a frame there. An
+        // agent being typed to still answers at once.
+        let is_show = !(a.scene() is .Terminals)
+        is_stale = is_stale || (is_show && now >= next_ring) || ((!is_show || a.view.is_typing) && handled > 0)
         if is_stale && now >= pace.next_frame() {
             frame += 1
             if !show_frame(mut a, mut screen, mut host, frame, now - started) { return }
@@ -193,7 +195,7 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
             next_ring = now + RING_FRAME_NS
             pace.drew(now)
         }
-        let next_look = if a.shows_ring() { std.num.min(next_tick, next_ring) } else { next_tick }
+        let next_look = if !(a.scene() is .Terminals) { std.num.min(next_tick, next_ring) } else { next_tick }
         let wake_at = screen.wait_deadline(if is_stale { pace.next_frame() } else { next_look })
         let wait_ns: u64 = if handled == EVENTS_PER_TURN { 0 } else { wake_at.saturating_sub(std.perf.now_ns()) }
         let ready = wake.wait_host(mut host, -1, wait_ns.to_i64())

@@ -115,8 +115,8 @@ priv fn past_forms(agents: Vec<Agent>) -> Vec<Form> needs { std.sys.Env, std.sys
 pub fn hold_race(repo: Repo, p: Plan, move staging: Staging) -> RaceRecord
 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup }
 fails { BadInput, GitError, std.sys.IoError } {
-    let id = new_race_id(repo.root)
-    let dir = make_race_dir(repo, id)?
+    let id = claim_race_id(repo.root)?
+    let dir = race_dir(repo.root, id)
     // Held until the race is over, so `bloodsport clean` in another window leaves it alone.
     let lock = std.sys.Fs.lock_path("$dir/lock")?
     defer std.sys.Fs.Lock.release(move lock)

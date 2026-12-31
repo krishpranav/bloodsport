@@ -1,0 +1,183 @@
+/// Puts a message into an agent's own input box and sends it.
+///
+/// The text is pasted, and enter is pressed only once the text shows up on the agent's screen. If the
+/// agent is asking something instead, the paste changes nothing and enter is never pressed, so
+/// Bloodsport can't answer a question that is meant for you.
+namespace bloodsport
+
+/// The agent must have been quiet this long before anything is pasted.
+priv const SETTLED_NS: u64 = 600_000_000
+/// And this long after the text shows, before enter: some agents ignore enter right after a paste.
+priv const SHOWN_NS: u64 = 250_000_000
+/// How long the text may take to show.
+priv const ECHO_NS: u64 = 2_500_000_000
+/// How much of the text is looked for.
+priv const NEEDLE_LEN: u64 = 20
+/// What agents show in place of a long paste starts with this, in any case.
+priv const PASTE_MARK: str = "[paste"
+
+/// A message on its way to an agent.
+pub struct Delivery {
+    pub text: str,
+    /// Whether to try again after the agent's next output, instead of giving up.
+    pub is_patient: bool = false,
+    /// When it was pasted, and how often the text was on screen before.
+    pub pasted: Option<(u64, u64)> = .None,
+    /// Whether the user was told that the agent isn't taking it.
+    pub is_told: bool = false,
+    /// Output seen before the last try. A new try waits for more.
+    pub tried_at_output_ns: u64 = 0,
+}
+
+/// What a step of a delivery came to.
+@derive(Copy, Eq, Show)
+pub enum DeliveryStep { Wait, Paste, Enter, Refused }
+
+/// The characters of `s` that survive wrapping and boxes: no spaces, no lines.
+priv fn squeezed(s: str) -> str {
+    let out = ""
+    for c in std.text.chars(s) {
+        let code: u32 = c
+        let is_line = code >= 0x2500 && code < 0x2580
+        if code > 32 && code != 127 && !is_line { out.push_char(c) }
+    }
+    out
+}
+
+priv fn count_of(text: str, needle: str) -> u64 {
+    if needle.is_empty() { return 0 }
+    text.split(needle).len() - 1
+}
+
+/// How often the start of `text`, or the mark of a long paste, is on a screen of `rows`.
+pub fn echoes_of(rows: Vec<str>, text: str) -> u64 {
+    let screen = squeezed(std.text.join(rows, ""))
+    let whole = squeezed(text)
+    let needle = ""
+    let left = NEEDLE_LEN
+    for c in std.text.chars(whole) {
+        if left == 0 { break }
+        needle.push_char(c)
+        left -= 1
+    }
+    count_of(screen, needle) + count_of(std.text.ascii_lower_str(screen), PASTE_MARK)
+}
+
+/// What to do next. `echoes` is `echoes_of` now, and `last_output_ns` when the agent last printed.
+pub fn Delivery.next(d: Delivery, echoes: u64, last_output_ns: u64, now_ns: u64) -> DeliveryStep {
+    let quiet = now_ns.saturating_sub(last_output_ns)
+    match d.pasted {
+        .None => if last_output_ns > d.tried_at_output_ns && quiet >= SETTLED_NS { .Paste } else { .Wait },
+        .Some(p) => {
+            let (at, before) = p
+            if echoes > before && now_ns >= at + SHOWN_NS && quiet >= SHOWN_NS { return .Enter }
+            if echoes <= before && now_ns >= at + ECHO_NS { .Refused } else { .Wait }
+        },
+    }
+}
+
+/// One line for an agent whose terminal can't take a paste, because every new line would be sent on
+/// its own.
+priv fn one_line(text: str) -> str {
+    let parts: Vec<str> = [l.trim().clone() for l in text.split("\n")]
+    std.text.join(parts.filter({ p => !p.is_empty() }), " / ")
+}
+
+priv fn screen_rows(p: Pane) -> Vec<str> { [p.term.row_text(r) for r: u64 in 0..p.term.rows()] }
+
+/// Moves every message on its way one step further.
+pub fn Arena.deliver(mut a: Arena, now_ns: u64) {
+    for slot: u64 in 0..a.links.len() {
+        let .Some(d) = a.links[slot].mail else { continue }
+        if a.race.fighters[slot].exit_code.is_some() { a.links[slot].mail = .None; continue }
+        a.panes[slot].term.scroll(.Bottom)
+        let echoes = echoes_of(screen_rows(a.panes[slot]), d.text)
+        let last = a.race.fighters[slot].last_output_ns
+        let label = a.race.fighters[slot].agent.label.clone()
+        match d.next(echoes, last, now_ns) {
+            .Wait => (),
+            .Paste => {
+                if a.panes[slot].term.modes().bracketed_paste {
+                    a.links[slot].outbox.push_bytes(a.panes[slot].term.encode_paste(d.text))
+                    a.links[slot].mail = .Some(Delivery { pasted: .Some((now_ns, echoes)), tried_at_output_ns: last, ..d.clone() })
+                } else if !d.is_patient {
+                    a.links[slot].outbox.push_bytes(a.panes[slot].term.encode_paste(one_line(d.text)))
+                    a.links[slot].outbox.push_str("\r")
+                    a.links[slot].mail = .None
+                }
+            },
+            .Enter => {
+                a.links[slot].outbox.push_str("\r")
+                a.links[slot].mail = .None
+            },
+            .Refused => {
+                let is_told = d.is_told
+                if d.is_patient {
+                    a.links[slot].mail = .Some(Delivery { pasted: .None, is_told: true, ..d.clone() })
+                    if !is_told { a.say("$label isn't ready for the task; answer what it asks, and it gets the task after that", now_ns) }
+                } else {
+                    a.links[slot].mail = .None
+                    a.say("$label didn't take the message; it may be asking something. Press enter to look", now_ns)
+                }
+            },
+        }
+    }
+}
+
+/// How much of a failed check's output an agent gets.
+priv const TAIL_LINES: u64 = 40
+priv const TAIL_BYTES: u64 = 4_000
+
+/// `line` without colours and other terminal codes.
+priv fn plain_line(line: str) -> str {
+    let out = ""
+    let in_code = false
+    let is_first = false
+    for c in std.text.chars(line) {
+        let code: u32 = c
+        if code == 0x1B { in_code = true; is_first = true; continue }
+        if in_code {
+            // `ESC [` goes on until a letter; other codes are one character long.
+            let is_end = if is_first { code != 0x5B } else { code >= 0x40 && code <= 0x7E }
+            is_first = false
+            if is_end { in_code = false }
+            continue
+        }
+        out.push_char(c)
+    }
+    printable(out).trim_end().clone()
+}
+
+/// The last `room` bytes of `line`, starting at a whole character.
+priv fn line_end(line: str, room: u64) -> str {
+    let from = line.len().saturating_sub(room)
+    while from < line.len() && !line.is_char_boundary(from) { from += 1 }
+    line[from..line.len()].clone()
+}
+
+/// The end of a check's output, as plain text.
+pub fn tail_of(log: str) -> str {
+    let lines: Vec<str> = [plain_line(l) for l in log.split("\n")]
+    let end = lines.len()
+    while end > 0 && lines[end - 1].is_empty() { end -= 1 }
+    let from = end
+    let bytes = 0u64
+    while from > 0 && end - from < TAIL_LINES && bytes + lines[from - 1].len() + 1 <= TAIL_BYTES {
+        from -= 1
+        bytes += lines[from].len() + 1
+    }
+    // One endless line still ends in something worth reading.
+    if from == end && end > 0 { return line_end(lines[end - 1], TAIL_BYTES) }
+    std.text.join([lines[i].clone() for i: u64 in from..end], "\n")
+}
+
+/// The message that sends a fighter back in after its check failed.
+pub fn failure_message(check: str, verdict: Verdict, tail: str) -> str {
+    let how = match verdict {
+        .Failed { code } => "failed with exit code $code",
+        .TimedOut => "ran out of time",
+        _ => "didn't pass",
+    }
+    if tail.is_empty() { return "The check `$check` $how and printed nothing. Please fix the code so that it passes." }
+    "The check `$check` $how. This is the end of what it printed:\n\n$tail\n\nPlease fix the code so that it passes."
+}

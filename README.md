@@ -39,12 +39,15 @@ bloodsport "speed up parse()" -a claude:opus,claude:sonnet  # two models of one 
 bloodsport "port this to Go" -a claude,mine=./my-agent.sh   # your own command
 ```
 
-Bloodsport knows `claude`, `codex`, `gemini` and `opencode`, and runs up to four
-at once. Your own command gets the task as its last argument.
+Bloodsport knows `claude`, `codex`, `agy` (Antigravity), `gemini`, `opencode`,
+`copilot`, `cursor` and `kimi`, and runs up to four at once. Your own command gets
+the task as its last argument. None of them is ever told to skip its permission
+prompts: when an agent asks something, the fight cuts to its corner and you answer.
 
 | Key | |
 |---|---|
 | `enter` | Type to the agent, for example to answer its questions. `ctrl-]` stops typing |
+| `r` | After a failed check, send the agent what the check printed |
 | `tab`, `1`–`4` | Choose an agent |
 | `t` | Switch between the ring and the agents' full terminals |
 | `z` | Fill the screen with one agent (in the terminals view) |

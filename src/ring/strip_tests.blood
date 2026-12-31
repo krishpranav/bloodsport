@@ -14,6 +14,11 @@ test "the question above a menu is the news" {
     assert latest_lines(screen, 2) == ["Run this command?", "npm install jose"]
 }
 
+test "an answered menu is old news" {
+    let screen: Vec<str> = ["Run this command?", "› 1. Yes", "  2. No", "1", "you chose 1", "● Done."]
+    assert latest_lines(screen, 2) == ["you chose 1", "● Done."]
+}
+
 test "a screen with only a prompt shows it rather than nothing" {
     assert latest_lines(["", "> ", ""], 3) == [">"]
     assert latest_lines(["", ""], 3) == [] && latest_lines([], 3) == []

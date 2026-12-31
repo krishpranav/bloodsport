@@ -47,10 +47,12 @@ jobs:
         run: |
           scripts/e2e.sh build/bloodsport > e2e.log 2>&1 & race=$!
           scripts/e2e-demo.sh build/bloodsport > demo.log 2>&1 & demo=$!
+          scripts/e2e-corner.sh build/bloodsport > corner.log 2>&1 & corner=$!
           failed=0
           wait $race || failed=1
           wait $demo || failed=1
-          cat e2e.log demo.log
+          wait $corner || failed=1
+          cat e2e.log demo.log corner.log
           exit $failed
       - name: Install from the package
         run: scripts/test-install.sh build/bloodsport-${{ matrix.platform }}.tar.gz

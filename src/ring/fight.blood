@@ -40,6 +40,8 @@ pub struct Side {
     pub free_ns: u64 = 0,
     /// Since when a resting fighter has been printing again.
     pub woke_ns: Option<u64> = .None,
+    /// When to say how a fighter that stays down can be sent back in, if that is still to come.
+    pub coach_ns: Option<u64> = .None,
     /// Which stretch of time last had a feint.
     pub feint: u64 = 0,
 }
@@ -215,6 +217,10 @@ priv fn Fight.watch_status(mut f: Fight, slot: u64, status: Status, fighter: Fig
         .Working => { if mode is .Resting | .Finished | .Retired { f.wake(slot, now_ns) } },
         .NeedsYou { .. } => {
             f.sides[slot].woke_ns = .None
+            if f.sides[slot].coach_ns is .Some(at) && now_ns >= at && f.champion.is_none() {
+                f.sides[slot].coach_ns = .None
+                f.call(now_ns, HEAVY, .Some(slot), "$name is on the stool. Press ${slot + 1}, then r, to send it what the check printed.")
+            }
             // A check may be about to start, so wait until this quiet spell has had its look.
             let is_judged = !fighter.is_check_running && fighter.checked_output_ns == .Some(fighter.last_output_ns)
             if is_judged && mode is .Fighting {
@@ -239,12 +245,16 @@ priv fn Fight.watch_status(mut f: Fight, slot: u64, status: Status, fighter: Fig
     }
 }
 
+/// The count is over by then, and the fighter is on its stool.
+priv const COACH_AFTER_NS: u64 = 6_000_000_000
+
 /// Gets a resting fighter up once it has clearly gone back to work.
 priv fn Fight.wake(mut f: Fight, slot: u64, now_ns: u64) {
     let since = f.sides[slot].woke_ns ?? now_ns
     f.sides[slot].woke_ns = .Some(since)
     if now_ns < std.num.max(since + WAKE_NS, f.sides[slot].free_ns) { return }
     f.sides[slot].woke_ns = .None
+    f.sides[slot].coach_ns = .None
     let was_down = f.sides[slot].downs > 0 && f.champion.is_none()
     f.get_up(slot, now_ns)
     let name = f.sides[slot].name.clone()
@@ -262,6 +272,7 @@ priv fn Fight.fall(mut f: Fight, slot: u64, why: str, now_ns: u64) {
     f.sides[slot].downs += 1
     let landed = f.knock_down(slot, now_ns)
     f.sides[slot].told_ns = landed
+    f.sides[slot].coach_ns = .Some(landed + COACH_AFTER_NS)
     let name = f.sides[slot].name.clone()
     f.call(landed, HEAVY, .Some(slot), "$why ${down_call(name, f.sides[slot].downs, is_first)}")
 }

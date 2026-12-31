@@ -117,9 +117,9 @@ pub fn ease(k: f64) -> f64 {
     v * v * (3.0 - 2.0 * v)
 }
 
-/// Paints the canvas onto `g` from row `top`, two pixels to a cell, moved by `(dx, dy)` with the edge
+/// Paints the canvas onto `g` from column `left` and row `top`, two pixels to a cell, moved by `(dx, dy)` with the edge
 /// pixels stretched to fill the gap.
-pub fn Canvas.show(c: Canvas, mut g: terminal.Grid, top: u64, dx: i64, dy: i64) {
+pub fn Canvas.show(c: Canvas, mut g: terminal.Grid, left: u64, top: u64, dx: i64, dy: i64) {
     let half = terminal.pack_cell_a(0x2580, terminal.ATTR_NONE, 1)
     let blank = terminal.pack_cell_a(0x20, terminal.ATTR_NONE, 1)
     let glyphs: Vec<u64> = Vec.filled(c.w.to_u64(), blank)
@@ -135,6 +135,6 @@ pub fn Canvas.show(c: Canvas, mut g: terminal.Grid, top: u64, dx: i64, dy: i64) 
             glyphs[i] = if above == below { blank } else { half }
             colors[i] = terminal.pack_cell_b(terminal.hex_color(above), terminal.hex_color(below))
         }
-        let _ = terminal.put_lanes(mut g, top + row.to_u64(), 0, glyphs, colors)
+        let _ = terminal.put_lanes(mut g, top + row.to_u64(), left, glyphs, colors)
     }
 }

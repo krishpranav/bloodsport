@@ -49,7 +49,7 @@ priv fn draw_title_card(mut g: terminal.Grid, mut c: Canvas, race: Race, now_ns:
     let row = ((top + scale * 5) / 2 + 3).to_u64()
     let band = row * 2
     c.shade(0, band.to_i64() - 2, c.w, 8, 0x0F070C, 256)
-    c.show(mut g, 0, 0, 0)
+    c.show(mut g, 0, 0, 0, 0)
     let left = (std.f64.max(t - 0.35, 0.0) * TYPING_RATE).to_u64()
     let typed = ""
     for letter in std.text.chars(race.task) {
@@ -95,7 +95,7 @@ priv fn draw_face_off(mut g: terminal.Grid, mut c: Canvas, fight: Fight, forms: 
         let vs = std.num.max(big_scale("VS", wide / 2, 5), 1)
         c.big("VS", c.w / 2, band / 2 - vs * 3, if t < 0.38 { vs + 1 } else { vs }, Lettering { top: 0xFFFFFF, bottom: 0xFFC9A8 })
     }
-    c.show(mut g, 0, 0, 0)
+    c.show(mut g, 0, 0, 0, 0)
     write_forms(mut g, fight, forms, ((band + letters) / 2).to_u64(), wide.to_u64(), scale == 0, t)
 }
 

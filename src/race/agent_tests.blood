@@ -18,10 +18,23 @@ test "known agents get the task as one argument" {
     assert agents[3].args == ["--prompt=fix; rm -rf $$HOME"]
 }
 
+test "agents that came later start with the task too" {
+    let agents = parse_agents("agy:pro,copilot,cursor:gpt-5,kimi:k2", "fix the login bug")?
+    assert agents[0].program == "agy" && agents[0].args == ["--model", "pro", "--prompt-interactive=fix the login bug"]
+    assert agents[1].program == "copilot" && agents[1].args == ["--interactive=fix the login bug"]
+    assert agents[2].program == "cursor-agent" && agents[2].args == ["--model", "gpt-5", "fix the login bug"]
+    assert agents[2].label == "cursor:gpt-5" && agents[2].first_message.is_none()
+    // Kimi can't be given a task as it starts, so it gets it as its first message.
+    assert agents[3].program == "kimi" && agents[3].args == ["--model", "k2"]
+    assert agents[3].first_message == .Some("fix the login bug")
+}
+
 test "no built-in agent is ever told to skip its permission prompts" {
-    for a in parse_agents("claude:opus,codex:o3,gemini:pro,opencode:x/y", "t")? {
+    let all = parse_agents("claude:opus,codex:o3,gemini:pro,opencode:x/y", "t")?
+    for a in parse_agents("agy:pro,copilot:x,cursor:y,kimi:k2", "t")? { all.push(a.clone()) }
+    for a in all {
         for arg in a.args {
-            for flag in ["dangerous", "skip", "yolo", "bypass", "full-auto", "never", "approval"] {
+            for flag in ["dangerous", "skip", "yolo", "bypass", "full-auto", "never", "approval", "auto", "force", "trust", "allow"] {
                 assert !arg.contains(flag)
             }
         }
@@ -70,4 +83,6 @@ test "tasks are trimmed and checked" {
     assert why_task("--help").contains("can't start with '-'")
     assert why_task("x".repeat(MAX_TASK_BYTES + 1)).contains("too long")
     assert why_task("a\0b").contains("NUL")
+    assert why_task("login").contains("one word") && why_task("update").contains("one word")
+    assert check_task("ログインを直す")? == "ログインを直す" && check_task("fix it")? == "fix it"
 }

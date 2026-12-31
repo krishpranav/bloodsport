@@ -11,16 +11,20 @@ pub enum Event {
     CheckStarted { slot: u64 },
     Checked { slot: u64, stat: DiffStat, end: CheckEnd, left: str },
     JobBroke { slot: u64, why: str },
+    /// The end of what the last check printed.
+    CheckRead { slot: u64, tail: str },
     DiffReady { slot: u64, tree: str, lines: Vec<DiffLine> },
     /// The agent's work is in the user's folder.
     Kept { slot: u64 },
     KeepFailed { slot: u64, why: str },
 }
 
-/// Something the user asked for that needs git: reading an agent's diff, or keeping its work.
+/// Something the user asked for that takes a moment: reading an agent's diff or its check's output,
+/// or keeping its work.
 pub enum DeskOrder {
     Diff { slot: u64, tree: str },
     Keep { slot: u64, tree: str },
+    ReadCheck { slot: u64, log: str },
 }
 
 /// A job for the worker. `known_tree` is the tree the last check already judged.
@@ -109,6 +113,9 @@ pub fn run_check(dir: str, command: str, log: str, timeout_ns: u64, is_over: || 
     }
 }
 
+/// Where the output of an agent's last check is kept, for the worktree at `path`.
+pub fn check_log(path: str) -> str { "$path.check.log" }
+
 /// Measures the files, then runs the check when there's something new to judge.
 priv fn do_check(slot: u64, path: str, base: str, check: Option<str>, known_tree: str, events: std.sync.Channel<Event>, waker: terminal.Waker) -> Event
 needs { std.sys.Process, std.sys.Fs, terminal.TermWakeSys } fails { GitError, std.sys.IoError } {
@@ -118,7 +125,7 @@ needs { std.sys.Process, std.sys.Fs, terminal.TermWakeSys } fails { GitError, st
     if stat.tree == known_tree { return .Checked { slot, stat, end: .Unchanged, left } }
     let .Some(command) = check else { return .Checked { slot, stat, end: .NoCheck, left } }
     let _ = post(events, waker, .CheckStarted { slot })
-    let end = run_check(path, command, "$path.check.log", CHECK_TIMEOUT_NS, { => events.is_closed() })?
+    let end = run_check(path, command, check_log(path), CHECK_TIMEOUT_NS, { => events.is_closed() })?
     .Checked { slot, stat, end, left: write_tree(path)? }
 }
 
@@ -142,7 +149,7 @@ needs { std.sys.Process, std.sys.Fs, terminal.TermWakeSys } {
 
 /// Serves the user's diff and keep requests in order until `orders` closes.
 pub fn run_desk(root: str, base: str, patch: str, orders: std.sync.Channel<DeskOrder>, events: std.sync.Channel<Event>, waker: terminal.Waker)
-needs { std.sys.Process, terminal.TermWakeSys } {
+needs { std.sys.Process, std.sys.Fs, terminal.TermWakeSys } {
     loop {
         let order = orders.recv() catch { std.sync.ChannelClosed {} => return }
         let ev: Event = match move order {
@@ -153,6 +160,9 @@ needs { std.sys.Process, terminal.TermWakeSys } {
                 apply_tree(root, base, tree, patch)?
                 .Kept { slot }
             } catch { e => .KeepFailed { slot, why: e.brief() } },
+            .ReadCheck { slot, log } => try {
+                .CheckRead { slot, tail: tail_of(std.text.from_utf8_lossy(std.sys.Fs.read(log)?.view_of())) }
+            } catch { std.sys.IoError { kind, path } => .JobBroke { slot, why: "couldn't read what the check printed: $path: $kind" } },
         }
         if !post(events, waker, move ev) { return }
     }

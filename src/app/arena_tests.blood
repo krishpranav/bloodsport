@@ -241,3 +241,73 @@ test "the winner gets the focus in the ring, so the card's keys are about its wo
     a.draw(mut g, 6 * SEC2)
     assert a.view.focus == 0
 }
+
+/// An arena in its ring where the second agent has gone quiet and had its files looked at.
+priv fn asking_arena(cols: u64, rows: u64) -> Arena {
+    let a = ring_arena(cols, rows)
+    a.ring.skip_intro(0)
+    feed(mut a, 0, "working", SEC2)
+    feed(mut a, 1, "May I run npm install?", SEC2)
+    for tenth: u64 in 11..100 {
+        let now = tenth * SEC2 / 10
+        feed(mut a, 0, ".", now)
+        for due in a.due_jobs(now) {
+            a.on_event(if due.1.job is .Check { .Checked { slot: due.0, stat: DiffStat {}, end: .NoChanges, left: "" } } else { .Measured { slot: due.0, stat: DiffStat {} } }, now)
+        }
+        a.draw(mut terminal.new_grid(cols, rows), now)
+        if a.view.visit.is_some() { return a }
+    }
+    a
+}
+
+test "when an agent needs you, the show cuts to its corner for a few seconds" {
+    let a = asking_arena(150, 42)
+    assert a.view.visit == .Some(1) && a.scene() is .Corner { .. } && a.view.focus == 0 && !a.view.is_typing
+    let g = terminal.new_grid(150, 42)
+    a.draw(mut g, 11 * SEC2)
+    a.draw(mut g, 20 * SEC2)
+    assert a.view.visit.is_none() && a.scene() is .Ring
+}
+
+test "enter in a visited corner answers that agent, escape goes back, and other keys still work" {
+    let a = asking_arena(150, 42)
+    a.on_key(key_code(ui.tokens.KEY_ENTER), 10 * SEC2)
+    assert a.view.is_typing && a.view.focus == 1 && a.scene() is .Corner { .. }
+    let b = asking_arena(150, 42)
+    b.on_key(key_code(ui.tokens.KEY_ESCAPE), 10 * SEC2)
+    assert b.scene() is .Ring && !b.view.is_typing && b.view.focus == 0
+    let c = asking_arena(150, 42)
+    c.on_key(key_code('q'), 10 * SEC2)
+    assert c.view.visit.is_none() && c.view.dialog.is_some() && c.view.focus == 0
+}
+
+test "a click on the terminal in a visited corner is for answering" {
+    let a = asking_arena(150, 42)
+    a.on_mouse(terminal.MOUSE_PRESS, 0, 0, 10, 10, 10 * SEC2)
+    assert a.view.is_typing && a.view.focus == 1
+    let b = asking_arena(150, 42)
+    b.on_mouse(terminal.MOUSE_PRESS, 0, 0, 140, 10, 10 * SEC2)
+    assert !b.view.is_typing && b.scene() is .Ring
+}
+
+test "without room for a corner the ring stays, and typing shows the terminals" {
+    let a = asking_arena(100, 30)
+    assert a.scene() is .Ring
+    a.on_key(key_code(ui.tokens.KEY_ENTER), 10 * SEC2)
+    assert a.view.is_typing && a.scene() is .Terminals
+}
+
+test "r asks for the failed check's output, and only when there is one" {
+    let a = ring_arena(140, 42)
+    a.ring.skip_intro(0)
+    a.on_key(key_code('r'), SEC2)
+    assert a.desk.is_empty() && (a.view.note ?? ("", 0)).0 == "claude has no failed check to send back"
+    a.race.fighters[0].start_job(.Check, SEC2)
+    a.on_event(.CheckStarted { slot: 0 }, SEC2)
+    a.on_event(.Checked { slot: 0, stat: DiffStat { tree: "t", files: 1, added: 2 }, end: .Failed { code: 3 }, left: "t" }, 2 * SEC2)
+    a.on_key(key_code('r'), 3 * SEC2)
+    assert a.desk.len() == 1 && a.desk[0] is .ReadCheck { slot: 0, .. }
+    a.on_event(.CheckRead { slot: 0, tail: "2 failing" }, 3 * SEC2)
+    let .Some(mail) = a.links[0].mail else { assert false; return }
+    assert mail.text.contains("`true` failed with exit code 3") && mail.text.contains("2 failing")
+}

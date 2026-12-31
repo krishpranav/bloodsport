@@ -15,10 +15,15 @@ pub struct Agent {
     pub slug: str,
     pub program: str,
     pub args: Vec<str>,
+    /// The task, for an agent that can only be told it once it runs.
+    pub first_message: Option<str> = .None,
 }
 
 /// Agents Bloodsport knows how to start, in the order it looks for them.
-pub const KNOWN_AGENTS: [str; 4] = ["claude", "codex", "gemini", "opencode"]
+pub const KNOWN_AGENTS: [str; 8] = ["claude", "codex", "agy", "gemini", "opencode", "copilot", "cursor", "kimi"]
+
+/// The known agents as words, for help and messages.
+priv const KNOWN_LIST: str = "claude, codex, agy, gemini, opencode, copilot, cursor, kimi"
 
 /// Longest task accepted, well under every system's argument limit.
 pub const MAX_TASK_BYTES: u64 = 100_000
@@ -35,6 +40,10 @@ pub fn check_task(task: str) -> str fails { BadInput } {
     }
     for b in std.bytes.of_str(clean) {
         if b == 0 { fail BadInput { why: "the task contains a NUL byte" } }
+    }
+    // `claude update` or `codex login` would run that command instead of taking it as a task.
+    if is_all(clean, is_name_byte) {
+        fail BadInput { why: "'$clean' is one word, which agents may read as one of their commands; say it in a few words" }
     }
     clean
 }
@@ -63,6 +72,13 @@ priv fn slug_of(label: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+/// The program behind a known agent's name.
+priv fn program_of(id: str) -> str {
+    // Cursor also installs itself as `agent`, a name any program could have.
+    if id == "cursor" { "cursor-agent" } else { id.clone() }
+}
+
+/// What a known agent is started with, or nothing when `id` isn't one.
 priv fn known_args(id: str, model: Option<str>, task: str) -> Option<Vec<str>> {
     let args: Vec<str> = []
     if model is .Some(name) {
@@ -70,9 +86,12 @@ priv fn known_args(id: str, model: Option<str>, task: str) -> Option<Vec<str>> {
         args.push(name.clone())
     }
     match id {
-        "claude" | "codex" => args.push(task.clone()),
-        "gemini" => args.push("--prompt-interactive=$task"),
+        "claude" | "codex" | "cursor" => args.push(task.clone()),
+        "agy" | "gemini" => args.push("--prompt-interactive=$task"),
+        "copilot" => args.push("--interactive=$task"),
         "opencode" => args.push("--prompt=$task"),
+        // Kimi takes no task when it starts, so it is typed in once Kimi is ready.
+        "kimi" => (),
         _ => return .None,
     }
     .Some(args)
@@ -100,9 +119,10 @@ priv fn parse_one(entry: str, task: str) -> Agent fails { BadInput } {
         fail BadInput { why: "'$entry' has a model name that doesn't look right" }
     }
     let .Some(args) = known_args(id, model, task) else {
-        fail BadInput { why: "unknown agent '$id'; use claude, codex, gemini, opencode, or name=command" }
+        fail BadInput { why: "unknown agent '$id'; use $KNOWN_LIST, or name=command" }
     }
-    Agent { label: entry.clone(), slug: slug_of(entry), program: id, args }
+    let first_message: Option<str> = if id == "kimi" { .Some(task.clone()) } else { .None }
+    Agent { label: entry.clone(), slug: slug_of(entry), program: program_of(id), args, first_message }
 }
 
 priv fn is_slug_taken(agents: Vec<Agent>, slug: str) -> bool {
@@ -140,10 +160,10 @@ pub fn parse_agents(spec: str, task: str) -> Vec<Agent> fails { BadInput } {
 pub fn default_agents() -> str needs { std.sys.Env, std.sys.Fs } fails { BadInput } {
     let found: Vec<str> = []
     for id in KNOWN_AGENTS {
-        if found.len() < 2 && std.sys.which(id, .BinaryOnly).is_some() { found.push(id.clone()) }
+        if found.len() < 2 && std.sys.which(program_of(id), .BinaryOnly).is_some() { found.push(id.clone()) }
     }
     if found.len() == 0 {
-        fail BadInput { why: "no coding agent found on your PATH; install claude, codex, gemini or opencode, or try 'bloodsport demo'" }
+        fail BadInput { why: "no coding agent found on your PATH; install one of $KNOWN_LIST, or try 'bloodsport demo'" }
     }
     if found.len() == 1 {
         let only = found[0]

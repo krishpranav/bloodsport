@@ -21,6 +21,12 @@ priv fn is_rule(row: str) -> bool { row.contains("──────") || row.co
 /// Whether a row is where the agent waits for you to type.
 priv fn is_prompt(row: str) -> bool { row == ">" || row.starts_with("> ") || row.starts_with("❯") || row.starts_with("›") }
 
+/// Whether a row starts like something an agent did or said, so nothing above it is waiting for you.
+priv fn is_work(row: str) -> bool {
+    for mark in ["●", "⏺", "•", "✻", "✓", "✔", "✗", "⎿", "└", "+ ", "- "] { if row.starts_with(mark) { return true } }
+    false
+}
+
 /// The last `count` rows worth reading, oldest first: no blank rows, no boxes, and nothing from the
 /// agent's input box down, unless that leaves nothing.
 pub fn latest_lines(rows: Vec<str>, count: u64) -> Vec<str> {
@@ -29,7 +35,9 @@ pub fn latest_lines(rows: Vec<str>, count: u64) -> Vec<str> {
     while filled > 0 && clean[filled - 1].is_empty() { filled -= 1 }
     let end = filled
     for back: u64 in 0..std.num.min(INPUT_ROWS, filled) {
-        if is_prompt(clean[filled - 1 - back]) { end = filled - 1 - back; break }
+        let row = clean[filled - 1 - back]
+        if is_work(row) { break }
+        if is_prompt(row) { end = filled - 1 - back; break }
     }
     let above = pick_lines(clean, end, count)
     if above.is_empty() { pick_lines(clean, filled, count) } else { above }

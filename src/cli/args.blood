@@ -9,7 +9,7 @@ pub const VERSION: str = "0.1.0"
 pub enum Cli {
     @cli.Command(root: true, help: "Race coding agents on the same task and keep the winner's code")
     Race {
-        @cli.Command(short: "a", value_name: "LIST", last_wins: true, help: "Agents to race: claude, codex, gemini, opencode, claude:MODEL or name=command (default: the first two installed)")
+        @cli.Command(short: "a", value_name: "LIST", last_wins: true, help: "Agents to race: claude, codex, agy, gemini, opencode, copilot, cursor, kimi, claude:MODEL or name=command (default: the first two installed)")
         agents: Option<str>,
         @cli.Command(short: "c", value_name: "COMMAND", last_wins: true, help: "Command that proves the task is done; the first agent to pass it wins")
         check: Option<str>,

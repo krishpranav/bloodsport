@@ -1,0 +1,62 @@
+namespace bloodsport
+
+test "the corner keeps every terminal at its size, and its parts never overlap" {
+    for cols: u64 in 80..260 {
+        for rows: u64 in 24..80 {
+            for count: u64 in 2..5 {
+                for slot: u64 in 0..count {
+                    let .Some(box) = (View {}).layout(cols, rows, count).pane_of(slot) else { continue }
+                    let .Some(at) = CornerLayout.of(cols, rows, box) else { continue }
+                    let p = at.panel
+                    assert p.slot == slot && p.body.w == box.body.w && p.body.h == box.body.h
+                    assert p.title.y == 2 && p.body.y == 3 && p.title.x == 0
+                    assert p.body.y.to_u64() + p.body.h.to_u64() <= rows - 2 && p.body.w.to_u64() + 36 <= cols
+                }
+            }
+        }
+    }
+    assert CornerLayout.of(160, 45, (View {}).layout(160, 45, 2).panes[1]).is_some()
+}
+
+test "the corner shows the agent's own words beside the picture" {
+    let race = sample_race(.Some("npm test"))
+    let view = View { is_ring: true, can_ring: true, visit: .Some(1) }
+    let g = terminal.new_grid(160, 45)
+    let panes = sample_panes(2, View {}.layout(160, 45, 2))
+    let ring = Ring.new(race)
+    draw_ring(mut g, race, mut panes, view, mut ring, 134_300 * NS_PER_MS)
+    assert text_of(g, 2, 0, 79).contains("2 codex") && text_of(g, 3, 0, 79).contains("agent 1")
+    assert text_of(g, 44, 0, 160).contains("answer") && text_of(g, 44, 0, 160).contains("back to the fight")
+    // The picture reaches the right edge and starts right after the terminal.
+    assert text_of(g, 20, 79, 160).contains("▀")
+    for y: u64 in 0..45 { for x: u64 in 0..160 { assert terminal.cell_style(g, x, y).bg != terminal.default_style().bg } }
+}
+
+/// The figures that touch the edge of a corner picture of `w` by `h` pixels.
+priv fn cut_off(w: u64, h: u64) -> str {
+    let found: Vec<str> = []
+    let s = seat_stage(w.to_i64(), h.to_i64())
+    for body in ALL_BODIES {
+        let c = Canvas.new(w, h)
+        c.fill(0, 0, c.w, c.h, FLOOR_COLOR)
+        draw_boxer(mut c, s.rig(2.0, 0.0, true), Boxer { body, corner: .Red }, Act { pose: Stance.Sit.pose().alive(0.0, 0.7), face: .Asking })
+        let touched = 0u64
+        for x: i64 in 0..c.w { if c.at(x, 0) != FLOOR_COLOR || c.at(x, c.h - 1) != FLOOR_COLOR { touched += 1 } }
+        for y: i64 in 0..c.h { if c.at(0, y) != FLOOR_COLOR || c.at(c.w - 1, y) != FLOOR_COLOR { touched += 1 } }
+        if touched > 0 { found.push("$body") }
+    }
+    std.text.join(found, ", ")
+}
+
+test "everyone fits on the stool, from hair to boots, in any corner" {
+    let bad: Vec<str> = []
+    for w: u64 in 36..150 {
+        // Heights are even, two pixels to a row. Taller pictures only add room.
+        for half: u64 in 17..60 {
+            if (w * 7 + half) % 5 != 0 { continue }
+            let cut = cut_off(w, half * 2)
+            if cut.len() > 0 { bad.push("${w}x${half * 2} $cut") }
+        }
+    }
+    assert std.text.join(bad, "; ") == ""
+}
