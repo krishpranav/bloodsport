@@ -1,0 +1,203 @@
+/// The building: crowd, lights, ropes and canvas floor. It adapts to any size, and its geometry says
+/// where fighters stand.
+namespace bloodsport
+
+/// Smallest picture the ring is drawn in, in pixels.
+pub const STAGE_MIN_W: u64 = 100
+pub const STAGE_MIN_H: u64 = 50
+
+/// The ring's geometry on a canvas. Distances inside the ring are in `scale` pixels, counted from
+/// the middle of the floor.
+@derive(Copy, Eq, Show)
+pub struct Stage { pub w: i64, pub h: i64, pub scale: f64, pub mid: i64, pub floor: i64 }
+
+/// The stage for a canvas of `w` by `h` pixels.
+pub fn Stage.of(w: i64, h: i64) -> Stage {
+    let wanted = std.f64.min(w.to_f64() / 150.0, h.to_f64() / 72.0)
+    // Steps of an eighth, so resizing by a cell doesn't redraw every fighter slightly differently.
+    let scale = floor_of(std.f64.clamp(wanted, 0.625, 4.0) * 8.0).to_f64() / 8.0
+    Stage { w, h, scale, mid: w / 2, floor: h - nearest(14.0 * scale) }
+}
+
+/// Pixels in `units`.
+pub fn Stage.px(s: Stage, units: f64) -> i64 { nearest(units * s.scale) }
+
+/// Half the ring's width in ring units: how far from the middle the ropes are.
+pub fn Stage.reach(s: Stage) -> f64 { (s.mid - 4).to_f64() / s.scale }
+
+/// The figure standing `x` units from the middle and `depth` units nearer than the usual line.
+pub fn Stage.rig(s: Stage, x: f64, depth: f64, is_left: bool) -> Rig {
+    Rig { x: s.mid + s.px(x), y: s.floor + s.px(depth), is_left, scale: s.scale }
+}
+
+/// How the building looks at one moment.
+@derive(Copy, Eq, Show)
+pub struct Mood {
+    /// How bright the house lights are, from 0 to 1.
+    pub light: f64 = 1.0,
+    /// How wild the crowd is, from 0 to 1.
+    pub cheer: f64 = 0.0,
+    /// How many of the three ceiling lights are on.
+    pub lamps: u64 = 3,
+}
+
+priv const ROPES: [u32; 3] = [0xF2EFE9, 0xE5383B, 0x2F7DE1]
+priv const WARM: u32 = 0xFFE6BD
+
+/// Draws everything behind and under the fighters.
+pub fn Stage.draw(s: Stage, mut c: Canvas, mood: Mood, time: f64) {
+    for y: i64 in 0..s.h { c.fill(0, y, s.w, 1, mix(0x1B0D18, 0x3A1626, strength(y.to_f64() / (s.h.to_f64() * 0.8)))) }
+    s.draw_crowd(mut c, mood, time)
+    s.draw_beams(mut c, mood)
+    s.draw_ropes(mut c)
+    s.draw_floor(mut c)
+    s.draw_post(mut c, s.back_left(), s.back_top(), 26.0, Corner.Amber.leather())
+    s.draw_post(mut c, s.back_right(), s.back_top(), 26.0, Corner.Violet.leather())
+    if mood.light < 1.0 { s.dim(mut c, mood.light) }
+}
+
+/// Draws what stands in front of the fighters: the two near corners and the ring's edge.
+pub fn Stage.draw_front(s: Stage, mut c: Canvas) {
+    let edge = s.h - 5
+    c.fill(0, edge, s.w, 1, 0xD94A4E)
+    c.fill(0, edge + 1, s.w, 4, 0x8C1C29)
+    let top = s.floor - s.px(21.0)
+    s.draw_post(mut c, s.px(2.5), top, (s.h - 2 - top).to_f64() / s.scale, Corner.Red.leather())
+    s.draw_post(mut c, s.w - s.px(2.5) - 2, top, (s.h - 2 - top).to_f64() / s.scale, Corner.Blue.leather())
+}
+
+priv fn Stage.back_left(s: Stage) -> i64 { s.w / 8 }
+priv fn Stage.back_right(s: Stage) -> i64 { s.w - 1 - s.w / 8 }
+priv fn Stage.back_top(s: Stage) -> i64 { s.floor - s.px(37.0) }
+priv fn Stage.mat_top(s: Stage) -> i64 { s.floor - s.px(13.0) }
+
+priv fn Stage.dim(s: Stage, mut c: Canvas, light: f64) {
+    let k = strength(0.2 + 0.8 * light)
+    for i: u64 in 0..(s.w * s.h).to_u64() { c.px[i] = mix(0x0A0508, c.px[i], k) }
+}
+
+/// Rows of heads and shoulders behind the ropes. A cheering crowd jumps and takes pictures.
+priv fn Stage.draw_crowd(s: Stage, mut c: Canvas, mood: Mood, time: f64) {
+    let gap = std.num.max(s.px(6.0), 4)
+    let radius = 2.2 * s.scale
+    let front = s.floor - s.px(29.0)
+    let rows = std.num.clamp((front - s.px(8.0)) / gap, 1, 7)
+    for back in 0..rows {
+        // Farther rows are drawn first and are darker.
+        let row = rows - 1 - back
+        let base = mix(0x522338, 0x25101D, strength(row.to_f64() / 6.0))
+        let count = s.w / gap + 2
+        for i in 0..count {
+            let seed = i + row * 61
+            let jump = std.f64.max(0.0, wave(time * (0.8 + 0.8 * scatter(seed)) + scatter(seed * 3))) * mood.cheer * 3.0
+            let x = i * gap + (row % 2) * gap / 2 - gap / 2
+            let y = front - row * gap - s.px(jump)
+            let color = mix(base, 0x7A3046, strength(0.35 * scatter(seed * 7)))
+            draw_spectator(mut c, x, y, radius, color, strength(0.2 * mood.light))
+            if mood.cheer > 0.45 && scatter(seed * 17 + floor_of(time * 9.0)) > 0.988 { draw_flash(mut c, x, y - 2) }
+        }
+    }
+}
+
+priv fn draw_spectator(mut c: Canvas, x: i64, y: i64, radius: f64, color: u32, rim: u32) {
+    let r = floor_of(radius) + 1
+    for dy in -r..=r * 3 {
+        for dx in -r..=r {
+            let is_head = is_within(dx.to_f64(), dy.to_f64(), radius)
+            let is_body = dy >= r && std.f64.abs(dx.to_f64()) <= radius + 0.6
+            // A dark gap around the head keeps neighbours apart.
+            if !is_head && !is_body && is_within(dx.to_f64(), dy.to_f64(), radius + 1.0) { c.tint(x + dx, y + dy, 0x14080F, 150) }
+            if !is_head && !is_body { continue }
+            c.put(x + dx, y + dy, if is_head && dy.to_f64() < -radius * 0.4 { mix(color, 0xFFD9B0, rim) } else { color })
+        }
+    }
+}
+
+/// A camera flash.
+pub fn draw_flash(mut c: Canvas, x: i64, y: i64) {
+    c.put(x, y, 0xFFFFFF)
+    c.tint(x - 1, y, 0xFFFFFF, 128)
+    c.tint(x + 1, y, 0xFFFFFF, 128)
+    c.tint(x, y - 1, 0xFFFFFF, 128)
+    c.tint(x, y + 1, 0xFFFFFF, 128)
+}
+
+/// Three cones of light from the ceiling.
+priv fn Stage.draw_beams(s: Stage, mut c: Canvas, mood: Mood) {
+    let bottom = s.mat_top() + s.px(10.0)
+    let lamps: [(f64, f64, f64); 3] = [(0.175, 0.325, 26.0), (0.5, 0.5, 30.0), (0.825, 0.675, 26.0)]
+    for i: u64 in 0..mood.lamps {
+        let (from, to, spread) = lamps[i]
+        for y in 0..bottom {
+            let k = y.to_f64() / bottom.to_f64()
+            let mid = s.w.to_f64() * (from + (to - from) * k)
+            let half = (2.0 + spread * k) * s.scale
+            for x in floor_of(mid - half)..=floor_of(mid + half) {
+                c.tint(x, y, WARM, strength(0.13 * mood.light * (1.0 - std.f64.abs(x.to_f64() - mid) / half)))
+            }
+        }
+    }
+}
+
+priv fn Stage.draw_ropes(s: Stage, mut c: Canvas) {
+    let left = s.back_left()
+    let right = s.back_right()
+    let near = s.px(4.0)
+    for i: u64 in 0..3 {
+        let y = s.back_top() + s.px(4.0 + 7.0 * i.to_f64())
+        let color = ROPES[i]
+        c.fill(left, y, right - left, 1, color)
+        c.fill(left, y + 1, right - left, 1, mix(color, 0, 115))
+        c.line(left, y, near, y + s.px(14.0), color)
+        c.line(right, y, s.w - 1 - near, y + s.px(14.0), color)
+    }
+}
+
+/// The canvas floor, bright in the middle, with a faded circle.
+priv fn Stage.draw_floor(s: Stage, mut c: Canvas) {
+    let top = s.mat_top()
+    let deep = (s.h - 5 - top).to_f64()
+    for y in top..s.h - 5 {
+        let k = (y - top).to_f64() / deep
+        let inset = nearest((1.0 - k) * s.back_left().to_f64() + k * 3.0)
+        for x in inset..s.w - inset {
+            let dx = (x - s.mid).to_f64() / (s.w.to_f64() * 0.39)
+            let dy = ((y - top).to_f64() - deep * 0.45) / (deep * 0.6)
+            c.put(x, y, mix(0xF0DFC6, 0xA8877A, strength(0.8 * std.f64.sqrt(dx * dx + dy * dy))))
+        }
+    }
+    let ring_y = top + nearest(deep * 0.5)
+    for i: i64 in 0..720 {
+        let turn = i.to_f64() / 720.0
+        let x = s.mid + nearest(wave(turn + 0.25) * 26.0 * s.scale)
+        let y = ring_y + nearest(wave(turn) * deep * 0.27)
+        c.put(x, y, 0xD0837C)
+    }
+}
+
+priv fn Stage.draw_post(s: Stage, mut c: Canvas, x: i64, y: i64, tall: f64, pad: Ramp) {
+    let h = s.px(tall)
+    c.fill(x - 1, y, 4, h, OUTLINE)
+    c.fill(x, y + 1, 2, h - 2, 0xB9B2AD)
+    let top = y + s.px(4.0)
+    let long = s.px(12.0)
+    c.fill(x - 2, top, 6, long, OUTLINE)
+    c.fill(x - 1, top + 1, 4, long - 2, pad.base)
+    c.fill(x - 1, top + 1, 4, std.num.min(2, long - 2), pad.light)
+    c.fill(x - 1, top + long - 3, 4, 2, pad.dark)
+}
+
+/// A pool of light on whoever everyone is watching.
+pub fn Stage.spotlight(s: Stage, mut c: Canvas, x: i64, wide: f64, k: f64) {
+    let rx = wide * s.scale
+    let ry = 40.0 * s.scale
+    let cy = (s.floor - s.px(20.0)).to_f64()
+    for y: i64 in 0..s.h - 5 {
+        for px in x - floor_of(rx)..=x + floor_of(rx) {
+            let dx = (px - x).to_f64() / rx
+            let dy = (y.to_f64() - cy) / ry
+            let d = dx * dx + dy * dy
+            if d < 1.0 { c.tint(px, y, 0xFFEDC9, strength(k * (1.0 - d))) }
+        }
+    }
+}

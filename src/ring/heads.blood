@@ -1,0 +1,181 @@
+/// Heads and faces. A head's own coordinates start at its middle: `x` the way it looks, `y` down.
+namespace bloodsport
+
+/// What a face shows.
+@derive(Copy, Eq, Show)
+pub enum Face { Calm, Hurt, Out, Glad, Asking }
+
+/// A head being drawn: where it is and how it leans.
+@derive(Copy)
+priv struct Skull { mid: Spot, cos: f64, sin: f64, is_flat: bool }
+
+priv fn Skull.of(r: Rig, p: Pose) -> Skull {
+    Skull { mid: r.snap(p.head), cos: wave(p.tilt + 0.25), sin: wave(p.tilt), is_flat: p.tilt < -0.13 }
+}
+
+/// A point of the head in the figure's coordinates.
+priv fn Skull.out(k: Skull, x: f64, y: f64) -> Spot { Spot { x: k.mid.x + x * k.cos - y * k.sin, y: k.mid.y + x * k.sin + y * k.cos } }
+
+/// Draws the points of the head for which `inside` holds, all within `reach` of its middle.
+priv fn Skull.draw(k: Skull, r: Rig, mut c: Canvas, reach: f64, material: Ramp, is_outlined: bool, inside: |f64, f64| -> bool) {
+    r.draw(mut c, Part { is_outlined, ..part_around(k.mid, reach, material) }, { x, y =>
+        let u = x - k.mid.x
+        let v = y - k.mid.y
+        inside(u * k.cos + v * k.sin, v * k.cos - u * k.sin)
+    })
+}
+
+/// Stamps a small picture with its middle at `(x, y)` on the head.
+priv fn Skull.stamp(k: Skull, r: Rig, mut c: Canvas, x: f64, y: f64, rows: [str], color: u32) {
+    r.stamp(mut c, k.out(x, y), rows, color, k.is_flat, false)
+}
+
+priv const EYE_INK: u32 = 0x1C1116
+
+/// Two eyes in a state that suits `face`, around `(x, y)`.
+priv fn Skull.eyes(k: Skull, r: Rig, mut c: Canvas, face: Face, x: f64, y: f64, color: u32) {
+    match face {
+        .Out => k.stamp(r, mut c, x, y, ["#.#..#.#", ".#....#.", "#.#..#.#"], color),
+        .Hurt => k.stamp(r, mut c, x, y, ["##..##"], color),
+        .Glad => k.stamp(r, mut c, x, y, [".#...#.", "#.#.#.#"], color),
+        .Calm | .Asking => k.stamp(r, mut c, x, y, ["#...#", "#...#", "#...#"], color),
+    }
+}
+
+/// Whatever flies behind the head: rays, a flame, a scarf.
+pub fn draw_head_back(mut c: Canvas, r: Rig, body: Body, p: Pose) {
+    let k = Skull.of(r, p)
+    match body {
+        .Claude => k.draw(r, mut c, 13.0, ramp(0xD97757, 0xB9583A, 0x7E3623), true, { x, y =>
+            let spoke = turn_of(x, y) * 11.0
+            let near = 1.0 - 2.0 * std.f64.abs(spoke - nearest(spoke).to_f64())
+            is_within(x, y, 7.4 + 4.6 * near)
+        }),
+        .Antigravity => draw_plume(mut c, r, k),
+        .Copilot => {
+            let from = Spot { x: p.neck.x - 2.0, y: p.neck.y + 1.0 }
+            let to = Spot { x: p.neck.x - 13.0, y: p.neck.y - 1.0 + 2.0 * wave(r.time * 1.1) }
+            r.limb(mut c, r.snap(from), r.snap(to), 2.4, 1.4, ramp(0xFFFFFF, 0xF0E6D8, 0xB9AB98))
+        },
+        _ => (),
+    }
+}
+
+/// Five colours of light rising off the head.
+priv fn draw_plume(mut c: Canvas, r: Rig, k: Skull) {
+    let colors: [u32; 5] = [0x4D8DFF, 0x35C3B5, 0x9BD046, 0xFFB638, 0xFF6F5E]
+    for i: u64 in 0..5 {
+        let phase = i.to_f64()
+        let mid = phase * 3.0 - 5.0
+        let height = 16.0 + 2.0 * wave(r.time * 0.8 + phase * 0.27)
+        let lean = 0.6 * wave(r.time * 0.64 + phase * 0.1)
+        let material = ramp(mix(colors[i], 0xFFFFFF, 128), colors[i], mix(colors[i], 0, 77))
+        k.draw(r, mut c, 18.0, material, true, { x, y =>
+            y < -2.0 && y > -height && std.f64.abs(x - mid - lean) < 2.6 * (1.0 + (y + 2.0) / (height - 2.0))
+        })
+    }
+}
+
+/// The head itself, with its face.
+pub fn draw_head(mut c: Canvas, r: Rig, body: Body, p: Pose, face: Face, gloves: Ramp) {
+    let k = Skull.of(r, p)
+    match body {
+        .Claude => {
+            k.draw(r, mut c, 9.0, ramp(0xFFD0B8, 0xF2A98C, 0xC77858), true, { x, y => in_round_box(x, y, 6.6, 6.0, 3.0) })
+            k.eyes(r, mut c, face, 2.5, -0.5, EYE_INK)
+            if !(face is .Out) { k.stamp(r, mut c, 2.5, 3.5, ["###"], 0x8A3F2A) }
+        },
+        .Codex => draw_codex(mut c, r, k, face),
+        .Antigravity => {
+            k.draw(r, mut c, 10.0, ramp(0xFFFFFF, 0xE6ECFB, 0xA9B6DC), true, { x, y => is_within(x, std.f64.min(0.0, y + 1.0) * 1.05, 7.0) && y < 6.5 })
+            k.eyes(r, mut c, face, 2.5, 0.5, 0x2A3356)
+        },
+        .Gemini => {
+            k.draw(r, mut c, 13.0, ramp(0xD5DEFF, 0x8E9DF2, 0x5058B0), true, { x, y =>
+                let u = std.f64.abs(x)
+                let v = std.f64.abs(y)
+                is_within(x, y, 6.6) || u / 12.0 + v / 4.4 <= 1.0 || u / 4.4 + v / 12.0 <= 1.0
+            })
+            k.eyes(r, mut c, face, 1.5, 0.0, 0x1B1F4A)
+        },
+        .Kimi => {
+            k.draw(r, mut c, 12.0, ramp(0xFFFBE0, 0xF7E4A1, 0xC4A14E), true, { x, y => is_within(x, y, 9.4) && !is_within(x - 6.5, y + 1.5, 6.6) })
+            let eye: Vec<str> = if face is .Out { ["#.#", ".#.", "#.#"] } else if face is .Hurt { ["##"] } else if face is .Glad { [".#.", "#.#"] } else { ["#", "#", "#"] }
+            k.stamp(r, mut c, -3.5, -0.5, eye, EYE_INK)
+            if !(face is .Out) { k.stamp(r, mut c, 0.0, 4.5, ["##"], 0x9A7420) }
+            k.stamp(r, mut c, 7.5, -3.5, [".#.", "###", ".#."], 0xFFFFFF)
+        },
+        .OpenCode => {
+            k.draw(r, mut c, 11.0, ramp(0xFFFFFF, 0xCFCAC4, 0x86807A), true, { x, y => in_round_box(x, y, 7.5, 8.2, 0.5) && !in_round_box(x, y - 0.4, 3.9, 4.4, 0.3) })
+            k.eyes(r, mut c, if face is .Out { .Hurt } else { face }, 0.5, 0.5, 0xFFFFFF)
+        },
+        .Copilot => draw_copilot(mut c, r, k, face),
+        .Cursor => {
+            k.draw(r, mut c, 13.0, ramp(0xFFFFFF, 0xDEDEDE, 0x8C8C8C), true, { x, y =>
+                let along = (x + 8.0) / 19.0
+                along >= 0.0 && along <= 1.0 && std.f64.abs(y) <= 9.6 * (1.0 - along) && !(x < -3.5 && std.f64.abs(y) < (-3.5 - x) * 0.9)
+            })
+            let eye: Vec<str> = if face is .Out { ["#.#", ".#.", "#.#"] } else if face is .Hurt { ["####"] } else if face is .Glad { [".##.", "#..#"] } else { ["####", ".##."] }
+            k.stamp(r, mut c, 2.0, -1.0, eye, EYE_INK)
+        },
+        .Stranger => draw_stranger(mut c, r, k, face, gloves),
+        .Referee => {
+            k.draw(r, mut c, 8.0, ramp(0xE3B08C, 0xBD835D, 0x82523A), true, { x, y => in_round_box(x, y, 5.4, 6.0, 4.0) })
+            k.draw(r, mut c, 9.0, ramp(0x4A3A34, 0x2C211D, 0x1A1311), true, { x, y => in_round_box(x + 0.6, y + 1.0, 5.8, 6.0, 4.0) && (y < -3.0 || x < -3.6) })
+            k.stamp(r, mut c, 3.0, 0.0, ["#..#", "#..#"], EYE_INK)
+        },
+    }
+}
+
+priv fn draw_codex(mut c: Canvas, r: Rig, k: Skull, face: Face) {
+    k.draw(r, mut c, 11.0, ramp(0xFFFFFF, 0xD9DFF0, 0x8F99B8), true, { x, y =>
+        is_within(x + 5.0, y + 2.0, 4.4) || is_within(x, y + 4.5, 5.0) || is_within(x - 5.0, y + 2.5, 4.4) || in_round_box(x, y - 1.5, 8.4, 5.4, 4.0)
+    })
+    k.draw(r, mut c, 9.0, ramp(0x1A1F3A, 0x121630, 0x0C0F22), false, { x, y => in_round_box(x - 1.0, y - 0.8, 6.0, 3.7, 1.6) })
+    let light = if face is .Hurt { 0xFF9B9B } else { 0xA9B8FF }
+    if face is .Out | .Glad | .Hurt {
+        k.eyes(r, mut c, face, 1.0, 0.8, light)
+        return
+    }
+    // The prompt blinks, and turns into a question when the agent has one.
+    let rows: Vec<str> = if face is .Asking {
+        [".....##.", "#...#..#", ".#....#.", "#.......", "......#."]
+    } else if wave(r.time * 0.5) > 0.0 {
+        ["#.......", ".#......", "#.......", "....####"]
+    } else {
+        ["#.......", ".#......", "#.......", "........"]
+    }
+    r.stamp(mut c, k.out(1.0, if face is .Asking { 0.5 } else { 1.0 }), rows, light, k.is_flat, true)
+}
+
+priv fn draw_copilot(mut c: Canvas, r: Rig, k: Skull, face: Face) {
+    k.draw(r, mut c, 9.0, ramp(0xF7C9A4, 0xE0A077, 0xA5694A), true, { x, y => in_round_box(x, y - 0.5, 6.8, 6.6, 4.0) })
+    k.draw(r, mut c, 10.0, ramp(0xA06A3C, 0x75461F, 0x492A10), true, { x, y => in_round_box(x + 0.4, y + 2.0, 7.6, 6.4, 5.0) && (y < -2.5 || x < -3.5) })
+    for lens in [0.0f64, 5.4] {
+        k.draw(r, mut c, 11.0, ramp(0xD9FFFB, 0x57D3C8, 0x1F827C), true, { x, y => is_within(x - lens, (y + 0.6) * 1.1, 2.9) })
+    }
+    if face is .Out | .Hurt { k.eyes(r, mut c, .Out, 2.8, -0.6, EYE_INK) }
+    let mouth: Vec<str> = if face is .Glad { ["#..#", ".##."] } else { ["###"] }
+    if !(face is .Out) { k.stamp(r, mut c, 2.5, 4.5, mouth, 0x7A3F28) }
+}
+
+priv fn draw_stranger(mut c: Canvas, r: Rig, k: Skull, face: Face, gloves: Ramp) {
+    k.draw(r, mut c, 14.0, gloves.muted(), true, { x, y => is_within(x * 1.02, y, 8.2) || (y < 0.0 && std.f64.abs(x + 2.0 + y * 0.3) < (y + 13.0) * 0.45) })
+    k.draw(r, mut c, 9.0, flat(0x0E0812), false, { x, y => in_round_box(x - 1.8, y - 0.8, 4.8, 4.6, 3.4) })
+    let glow = 0xFFE27A
+    if face is .Calm | .Asking { k.stamp(r, mut c, 2.8, 0.5, ["##..##"], glow) } else { k.eyes(r, mut c, face, 2.4, 0.5, glow) }
+}
+
+/// What a knockdown leaves behind: a black eye, then a plaster too.
+pub fn draw_bruises(mut c: Canvas, r: Rig, body: Body, p: Pose, count: u64) {
+    if count == 0 { return }
+    let k = Skull.of(r, p)
+    let (eye, plaster): (Spot, Spot) = match body {
+        .Kimi => (Spot { x: -4.5, y: 2.0 }, Spot { x: -4.5, y: -5.0 }),
+        .Cursor => (Spot { x: 0.5, y: 1.5 }, Spot { x: -4.0, y: -4.5 }),
+        .OpenCode => (Spot { x: 5.0, y: -2.0 }, Spot { x: -5.0, y: -5.5 }),
+        _ => (Spot { x: 4.5, y: -2.0 }, Spot { x: -2.5, y: -3.5 }),
+    }
+    k.stamp(r, mut c, eye.x, eye.y, ["###", "###", "##."], 0x7D3F7A)
+    if count > 1 { k.stamp(r, mut c, plaster.x, plaster.y, [".#..", "####", ".#.."], 0xFFF3DC) }
+}

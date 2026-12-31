@@ -1,0 +1,147 @@
+/// The one skeleton every fighter shares, and how it stands for each move. Distances are in pixels
+/// at normal size, from the point on the floor between the feet: `x` towards the opponent, `y` down.
+namespace bloodsport
+
+@derive(Copy, Eq, Show)
+pub struct Spot { pub x: f64, pub y: f64 }
+
+/// Where every joint is. The elbows and knees follow from these.
+@derive(Copy, Eq, Show)
+pub struct Pose {
+    pub hip: Spot,
+    pub neck: Spot,
+    pub head: Spot,
+    /// How far the head leans, in turns: positive is forwards.
+    pub tilt: f64,
+    pub front_hand: Spot,
+    pub back_hand: Spot,
+    pub front_foot: Spot,
+    pub back_foot: Spot,
+}
+
+/// A named way to stand.
+@derive(Copy, Eq, Show)
+pub enum Stance { Guard, Jab, Cross, Low, Block, Hurt, Coil, Upper, Whiff, Fly, Down, Kneel, Sit, Win, Stand, Lift, Point }
+
+pub const ALL_STANCES: [Stance; 17] = [
+    .Guard, .Jab, .Cross, .Low, .Block, .Hurt, .Coil, .Upper, .Whiff, .Fly, .Down, .Kneel, .Sit, .Win, .Stand, .Lift, .Point,
+]
+
+priv fn at(x: f64, y: f64) -> Spot { Spot { x, y } }
+
+priv const GUARD: Pose = Pose {
+    hip: Spot { x: 0.0, y: -17.0 }, neck: Spot { x: 2.0, y: -30.0 }, head: Spot { x: 4.0, y: -38.0 }, tilt: 0.0,
+    front_hand: Spot { x: 14.0, y: -32.0 }, back_hand: Spot { x: 8.0, y: -29.0 },
+    front_foot: Spot { x: 6.0, y: 0.0 }, back_foot: Spot { x: -6.0, y: 0.0 },
+}
+
+/// The pose for `s`.
+pub fn Stance.pose(s: Stance) -> Pose {
+    match s {
+        .Guard => GUARD,
+        .Jab => Pose {
+            hip: at(3.0, -17.0), neck: at(7.0, -30.0), head: at(9.0, -37.0), tilt: 0.008,
+            front_hand: at(27.0, -35.0), back_hand: at(10.0, -30.0), front_foot: at(11.0, 0.0), back_foot: at(-7.0, 0.0),
+        },
+        .Cross => Pose {
+            hip: at(4.0, -16.0), neck: at(9.0, -29.0), head: at(11.0, -36.0), tilt: 0.016,
+            front_hand: at(11.0, -29.0), back_hand: at(29.0, -34.0), front_foot: at(11.0, 0.0), back_foot: at(-9.0, 0.0),
+        },
+        .Low => Pose {
+            hip: at(3.0, -12.0), neck: at(9.0, -23.0), head: at(12.0, -30.0), tilt: 0.024,
+            front_hand: at(27.0, -17.0), back_hand: at(11.0, -24.0), front_foot: at(12.0, 0.0), back_foot: at(-9.0, 0.0),
+        },
+        .Block => Pose {
+            hip: at(-1.0, -16.0), neck: at(-1.0, -29.0), head: at(-1.0, -36.0), tilt: -0.008,
+            front_hand: at(9.0, -38.0), back_hand: at(7.0, -33.0), front_foot: at(5.0, 0.0), back_foot: at(-7.0, 0.0),
+        },
+        .Hurt => Pose {
+            hip: at(-2.0, -17.0), neck: at(-5.0, -30.0), head: at(-10.0, -37.0), tilt: -0.064,
+            front_hand: at(7.0, -25.0), back_hand: at(1.0, -24.0), front_foot: at(6.0, 0.0), back_foot: at(-8.0, 0.0),
+        },
+        .Coil => Pose {
+            hip: at(-3.0, -13.0), neck: at(-7.0, -25.0), head: at(-5.0, -33.0), tilt: -0.016,
+            front_hand: at(7.0, -30.0), back_hand: at(-17.0, -17.0), front_foot: at(8.0, 0.0), back_foot: at(-10.0, 0.0),
+        },
+        .Upper => Pose {
+            hip: at(6.0, -19.0), neck: at(10.0, -33.0), head: at(9.0, -41.0), tilt: -0.024,
+            front_hand: at(5.0, -29.0), back_hand: at(21.0, -50.0), front_foot: at(10.0, 0.0), back_foot: at(-3.0, -2.0),
+        },
+        .Whiff => Pose {
+            hip: at(9.0, -14.0), neck: at(19.0, -25.0), head: at(25.0, -31.0), tilt: 0.08,
+            front_hand: at(12.0, -20.0), back_hand: at(33.0, -27.0), front_foot: at(13.0, 0.0), back_foot: at(-4.0, -4.0),
+        },
+        _ => s.floor_pose(),
+    }
+}
+
+/// Poses away from the exchange of punches.
+priv fn Stance.floor_pose(s: Stance) -> Pose {
+    match s {
+        .Fly => Pose {
+            hip: at(-14.0, -28.0), neck: at(-26.0, -33.0), head: at(-34.0, -35.0), tilt: -0.19,
+            front_hand: at(-15.0, -45.0), back_hand: at(-22.0, -46.0), front_foot: at(2.0, -33.0), back_foot: at(1.0, -25.0),
+        },
+        .Down => Pose {
+            hip: at(-6.0, -4.0), neck: at(-20.0, -5.0), head: at(-29.0, -6.0), tilt: -0.25,
+            front_hand: at(-11.0, -3.0), back_hand: at(-24.0, -3.0), front_foot: at(9.0, -1.0), back_foot: at(6.0, -2.0),
+        },
+        .Kneel => Pose {
+            hip: at(-3.0, -9.0), neck: at(3.0, -20.0), head: at(7.0, -27.0), tilt: 0.048,
+            front_hand: at(13.0, -4.0), back_hand: at(7.0, -9.0), front_foot: at(8.0, 0.0), back_foot: at(-9.0, 0.0),
+        },
+        .Sit => Pose {
+            hip: at(0.0, -12.0), neck: at(1.0, -25.0), head: at(3.0, -33.0), tilt: 0.008,
+            front_hand: at(12.0, -13.0), back_hand: at(4.0, -13.0), front_foot: at(11.0, 0.0), back_foot: at(5.0, 0.0),
+        },
+        .Win => Pose {
+            hip: at(0.0, -17.0), neck: at(0.0, -31.0), head: at(0.0, -39.0), tilt: 0.0,
+            front_hand: at(13.0, -52.0), back_hand: at(-13.0, -51.0), front_foot: at(6.0, 0.0), back_foot: at(-6.0, 0.0),
+        },
+        .Lift => Pose { front_hand: at(14.0, -46.0), ..Stance.Stand.pose() },
+        .Point => Pose { front_hand: at(18.0, -30.0), back_hand: at(-5.0, -17.0), ..Stance.Stand.pose() },
+        _ => Pose {
+            hip: at(0.0, -17.0), neck: at(0.0, -30.0), head: at(1.0, -38.0), tilt: 0.0,
+            front_hand: at(7.0, -16.0), back_hand: at(-6.0, -16.0), front_foot: at(4.0, 0.0), back_foot: at(-4.0, 0.0),
+        },
+    }
+}
+
+priv fn between(a: Spot, b: Spot, k: f64) -> Spot { Spot { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k } }
+
+/// The pose `k` of the way from `a` to `b`.
+pub fn Pose.towards(a: Pose, b: Pose, k: f64) -> Pose {
+    Pose {
+        hip: between(a.hip, b.hip, k), neck: between(a.neck, b.neck, k), head: between(a.head, b.head, k),
+        tilt: a.tilt + (b.tilt - a.tilt) * k,
+        front_hand: between(a.front_hand, b.front_hand, k), back_hand: between(a.back_hand, b.back_hand, k),
+        front_foot: between(a.front_foot, b.front_foot, k), back_foot: between(a.back_foot, b.back_foot, k),
+    }
+}
+
+/// `p` breathing and shifting its weight, so nobody stands frozen. `turns` counts breaths and
+/// `energy` is how lively: 1 is normal.
+pub fn Pose.alive(p: Pose, turns: f64, energy: f64) -> Pose {
+    let lift = wave(turns) * 0.9 * energy
+    let sway = wave(turns * 0.5) * energy
+    Pose {
+        hip: at(p.hip.x, p.hip.y + lift), neck: at(p.neck.x, p.neck.y + lift), head: at(p.head.x, p.head.y + lift),
+        front_hand: at(p.front_hand.x + sway, p.front_hand.y + lift * 1.4), back_hand: at(p.back_hand.x, p.back_hand.y + lift),
+        ..p
+    }
+}
+
+/// The elbow or knee between `a` and `b`, for bones of `upper` and `lower` length. `bend` is 1 or
+/// -1, for the side the joint points to. A target out of reach straightens the limb.
+pub fn joint_between(a: Spot, b: Spot, upper: f64, lower: f64, bend: f64) -> Spot {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let far = std.f64.sqrt(dx * dx + dy * dy)
+    if far < 0.01 { return at(a.x, a.y + upper * bend) }
+    let d = std.f64.min(far, upper + lower - 0.1)
+    let along = (upper * upper - lower * lower + d * d) / (2.0 * d)
+    let out = std.f64.sqrt(std.f64.max(0.0, upper * upper - along * along)) * bend
+    let ux = dx / far
+    let uy = dy / far
+    at(a.x + ux * along - uy * out, a.y + uy * along + ux * out)
+}

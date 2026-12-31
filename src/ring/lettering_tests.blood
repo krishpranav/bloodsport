@@ -1,0 +1,41 @@
+namespace bloodsport
+
+test "a word is drawn pixel for pixel, with a dark edge and a shaded face" {
+    let c = Canvas.new(16, 8)
+    c.big("KO!", 8, 1, 1, Lettering { top: 0xFFFFFF, bottom: 0xFFFFFF, edge: 0x111111 })
+    let want: Vec<str> = [
+        "aaaaaaaaaaaaaaaa",
+        "abbabbaabbbaabba",
+        "abbbbaabbabbabba",
+        "abbbaaabbabbabba",
+        "abbbbaabbabbaaaa",
+        "abbabbaabbbaabba",
+        "aaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaa",
+    ]
+    assert sketch_of(c) == "${std.text.join(want, "\n")}\n"
+}
+
+test "every letter and digit has five rows of equal width" {
+    for b in std.bytes.of_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!?-_ .:") {
+        let rows = glyph_of(b).split(" ")
+        assert rows.len() == 5
+        for r in rows { assert r.len() == rows[0].len() }
+    }
+}
+
+test "words pick the largest size that fits" {
+    assert big_width("KO", 1) == 11 && big_width("KO", 3) == 33 && big_width("", 2) == 0
+    assert big_scale("CLAUDE", 80, 3) == 2
+    assert big_scale("OPENCODE", 60, 3) == 1
+    assert big_scale("OPENCODE", 20, 3) == 0
+}
+
+test "lower case is drawn as capitals" {
+    let a = Canvas.new(20, 8)
+    let b = Canvas.new(20, 8)
+    let look = Lettering { top: 0xFFFFFF, bottom: 0x808080 }
+    a.big("ko", 10, 1, 1, look)
+    b.big("KO", 10, 1, 1, look)
+    assert a.px == b.px
+}

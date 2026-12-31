@@ -1,0 +1,140 @@
+/// A picture made of square pixels, drawn with half-block characters: two pixels to a cell. This is
+/// what everything in the ring is painted on. Every drawing call clips.
+namespace bloodsport
+
+/// Pixels as `0xRRGGBB`, row by row.
+pub struct Canvas { pub w: i64, pub h: i64, pub px: Vec<u32> }
+
+/// Full strength for `mix`.
+pub const FULL: u32 = 256
+
+/// A canvas of `w` by `h` pixels, black.
+pub fn Canvas.new(w: u64, h: u64) -> Canvas { Canvas { w: w.to_i64(), h: h.to_i64(), px: Vec.filled(w * h, 0u32) } }
+
+/// Changes the size, if it differs. The picture is lost.
+pub fn Canvas.fit(mut c: Canvas, w: u64, h: u64) {
+    if c.w == w.to_i64() && c.h == h.to_i64() { return }
+    c = Canvas.new(w, h)
+}
+
+/// `over` laid on `base` at `k` of `FULL`.
+@inline
+pub fn mix(base: u32, over: u32, k: u32) -> u32 {
+    let a = std.num.min(k, FULL)
+    let b = FULL - a
+    let rb = ((base & 0xFF00FF) * b + (over & 0xFF00FF) * a + 0x800080) >> 8
+    let g = ((base & 0x00FF00) * b + (over & 0x00FF00) * a + 0x008000) >> 8
+    (rb & 0xFF00FF) | (g & 0x00FF00)
+}
+
+/// `part` of `whole` as a strength for `mix`, held between nothing and `FULL`.
+pub fn strength(part: f64) -> u32 { (std.f64.clamp(part, 0.0, 1.0) * 256.0 + 0.5).to_u32() }
+
+@inline
+priv fn Canvas.holds(c: Canvas, x: i64, y: i64) -> bool { x >= 0 && y >= 0 && x < c.w && y < c.h }
+
+/// Sets one pixel.
+@inline
+pub fn Canvas.put(mut c: Canvas, x: i64, y: i64, color: u32) {
+    if c.holds(x, y) { c.px[(y * c.w + x).to_u64()] = color }
+}
+
+/// The pixel at `(x, y)`, or black outside the canvas.
+@inline
+pub fn Canvas.at(c: Canvas, x: i64, y: i64) -> u32 { if c.holds(x, y) { c.px[(y * c.w + x).to_u64()] } else { 0 } }
+
+/// Lays `color` on one pixel at `k` of `FULL`.
+@inline
+pub fn Canvas.tint(mut c: Canvas, x: i64, y: i64, color: u32, k: u32) {
+    if !c.holds(x, y) { return }
+    let i = (y * c.w + x).to_u64()
+    c.px[i] = mix(c.px[i], color, k)
+}
+
+/// Fills a rectangle.
+pub fn Canvas.fill(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, color: u32) {
+    let left = std.num.max(x, 0)
+    let right = std.num.min(x + w, c.w)
+    for row in std.num.max(y, 0)..std.num.min(y + h, c.h) {
+        for col in left..std.num.max(left, right) { c.px[(row * c.w + col).to_u64()] = color }
+    }
+}
+
+/// Lays `color` on a rectangle at `k` of `FULL`.
+pub fn Canvas.shade(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, color: u32, k: u32) {
+    for row in y..y + h { for col in x..x + w { c.tint(col, row, color, k) } }
+}
+
+/// A one-pixel line, both ends included.
+pub fn Canvas.line(mut c: Canvas, x0: i64, y0: i64, x1: i64, y1: i64, color: u32) {
+    let steps = std.num.max(std.i64.abs(x1 - x0), std.i64.abs(y1 - y0))
+    for i in 0..=steps {
+        let k = if steps == 0 { 0.0 } else { i.to_f64() / steps.to_f64() }
+        c.put(nearest(x0.to_f64() + (x1 - x0).to_f64() * k), nearest(y0.to_f64() + (y1 - y0).to_f64() * k), color)
+    }
+}
+
+/// The largest whole number not above `v`.
+@inline
+pub fn floor_of(v: f64) -> i64 {
+    let whole = v.to_i64()
+    if whole.to_f64() > v { whole - 1 } else { whole }
+}
+
+/// The nearest whole number; halves go up.
+@inline
+pub fn nearest(v: f64) -> i64 { floor_of(v + 0.5) }
+
+/// Sine of `turns` full turns, within a thousandth.
+pub fn wave(turns: f64) -> f64 {
+    let x = turns - nearest(turns).to_f64()
+    let y = 8.0 * x - 16.0 * x * std.f64.abs(x)
+    0.225 * (y * std.f64.abs(y) - y) + y
+}
+
+/// The direction of `(x, y)` in turns, from -0.5 to 0.5, within a thousandth.
+pub fn turn_of(x: f64, y: f64) -> f64 {
+    let ax = std.f64.abs(x)
+    let ay = std.f64.abs(y)
+    if ax == 0.0 && ay == 0.0 { return 0.0 }
+    let z = if ax > ay { ay / ax } else { ax / ay }
+    let near = z * (0.125 + 0.04345 * (1.0 - z))
+    let quarter = if ax > ay { near } else { 0.25 - near }
+    let half = if x < 0.0 { 0.5 - quarter } else { quarter }
+    if y < 0.0 { -half } else { half }
+}
+
+/// An even-looking number in `0..1` for each `n`: the same one every time.
+pub fn scatter(n: i64) -> f64 {
+    let v = n.to_u64().wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    let mixed = (v ^ (v >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+    ((mixed >> 32) & 0xFFFF).to_f64() / 65536.0
+}
+
+/// Smooth start and stop: 0 at 0, 1 at 1.
+pub fn ease(k: f64) -> f64 {
+    let v = std.f64.clamp(k, 0.0, 1.0)
+    v * v * (3.0 - 2.0 * v)
+}
+
+/// Paints the canvas onto `g` from row `top`, two pixels to a cell, moved by `(dx, dy)` with the edge
+/// pixels stretched to fill the gap.
+pub fn Canvas.show(c: Canvas, mut g: terminal.Grid, top: u64, dx: i64, dy: i64) {
+    let half = terminal.pack_cell_a(0x2580, terminal.ATTR_NONE, 1)
+    let blank = terminal.pack_cell_a(0x20, terminal.ATTR_NONE, 1)
+    let glyphs: Vec<u64> = Vec.filled(c.w.to_u64(), blank)
+    let colors: Vec<u64> = Vec.filled(c.w.to_u64(), 0u64)
+    for row: i64 in 0..c.h / 2 {
+        let upper = std.num.clamp(row * 2 + dy, 0, c.h - 1) * c.w
+        let lower = std.num.clamp(row * 2 + 1 + dy, 0, c.h - 1) * c.w
+        for col: i64 in 0..c.w {
+            let x = std.num.clamp(col + dx, 0, c.w - 1)
+            let above = c.px[(upper + x).to_u64()]
+            let below = c.px[(lower + x).to_u64()]
+            let i = col.to_u64()
+            glyphs[i] = if above == below { blank } else { half }
+            colors[i] = terminal.pack_cell_b(terminal.hex_color(above), terminal.hex_color(below))
+        }
+        let _ = terminal.put_lanes(mut g, top + row.to_u64(), 0, glyphs, colors)
+    }
+}

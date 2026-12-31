@@ -1,0 +1,99 @@
+/// Big pixel letters, five pixels tall before scaling, for the words that fill the ring.
+namespace bloodsport
+
+/// Rows of a letter from top to bottom, `#` for ink, separated by spaces.
+priv fn glyph_of(c: u8) -> str {
+    match c {
+        'A' => ".###. ##.## ##### ##.## ##.##",
+        'B' => "####. ##.## ####. ##.## ####.",
+        'C' => ".#### ##... ##... ##... .####",
+        'D' => "####. ##.## ##.## ##.## ####.",
+        'E' => "##### ##... ####. ##... #####",
+        'F' => "##### ##... ####. ##... ##...",
+        'G' => ".#### ##... ##.## ##.## .####",
+        'H' => "##.## ##.## ##### ##.## ##.##",
+        'I' => "### ### ### ### ###",
+        'J' => "..### ...## ...## ##.## .###.",
+        'K' => "##.## ####. ###.. ####. ##.##",
+        'L' => "##... ##... ##... ##... #####",
+        'M' => "##...## ###.### ####### ##.#.## ##...##",
+        'N' => "##..## ###.## ###### ##.### ##..##",
+        'O' => ".###. ##.## ##.## ##.## .###.",
+        'P' => "####. ##.## ####. ##... ##...",
+        'Q' => ".###. ##.## ##.## .###. ...##",
+        'R' => "####. ##.## ####. ##.## ##.##",
+        'S' => ".#### ##... .###. ...## ####.",
+        'T' => "##### .###. .###. .###. .###.",
+        'U' => "##.## ##.## ##.## ##.## .###.",
+        'V' => "##.## ##.## ##.## .###. ..#..",
+        'W' => "##...## ##.#.## ####### ###.### ##...##",
+        'X' => "##.## .###. ..#.. .###. ##.##",
+        'Y' => "##.## ##.## .###. .###. .###.",
+        'Z' => "##### ..### .###. ###.. #####",
+        '0' => ".###. ##.## ##.## ##.## .###.",
+        '1' => ".##. ###. .##. .##. ####",
+        '2' => "####. ...## .###. ##... #####",
+        '3' => "####. ...## .###. ...## ####.",
+        '4' => "##.## ##.## ##### ...## ...##",
+        '5' => "##### ##... ####. ...## ####.",
+        '6' => ".###. ##... ####. ##.## .###.",
+        '7' => "##### ...## ..##. .##.. .##..",
+        '8' => ".###. ##.## .###. ##.## .###.",
+        '9' => ".###. ##.## .#### ...## .###.",
+        '!' => "## ## ## .. ##",
+        '?' => "####. ...## .###. ..... .##..",
+        '-' | '_' => ".... .... #### .... ....",
+        ' ' => "... ... ... ... ...",
+        _ => ".. .. .. ## ##",
+    }
+}
+
+/// Height of a letter before scaling.
+pub const LETTER_H: i64 = 5
+
+priv fn letters_of(s: str) -> Vec<Vec<str>> { [glyph_of(b).split(" ") for b in std.bytes.of_str(std.text.ascii_upper_str(s))] }
+
+/// Width of `s` in pixels at `scale` pixels per letter pixel.
+pub fn big_width(s: str, scale: i64) -> i64 {
+    let total = 0i64
+    for g in letters_of(s) { total += (g[0].len().to_i64() + 1) * scale }
+    std.num.max(total - scale, 0)
+}
+
+/// The largest scale up to `most` at which `s` fits in `width` pixels, or 0 when none does.
+pub fn big_scale(s: str, width: i64, most: i64) -> i64 {
+    let scale = most
+    while scale > 0 && big_width(s, scale) + 2 > width { scale -= 1 }
+    scale
+}
+
+/// Colours for big words: the top and bottom of each letter, and the dark edge around it.
+@derive(Copy, Eq, Show)
+pub struct Lettering { pub top: u32, pub bottom: u32, pub edge: u32 = 0x120A0E }
+
+/// Draws `s` centred on `cx` with its top at `y`. Every letter gets a dark edge, so words read on
+/// any picture.
+pub fn Canvas.big(mut c: Canvas, s: str, cx: i64, y: i64, scale: i64, look: Lettering) {
+    let left = cx - big_width(s, scale) / 2
+    let glyphs = letters_of(s)
+    for is_edge in [true, false] {
+        let x = left
+        for g in glyphs {
+            draw_letter(mut c, g, x, y, scale, look, is_edge)
+            x += (g[0].len().to_i64() + 1) * scale
+        }
+    }
+}
+
+priv fn draw_letter(mut c: Canvas, rows: Vec<str>, x: i64, y: i64, scale: i64, look: Lettering, is_edge: bool) {
+    for r: u64 in 0..rows.len() {
+        let ink = mix(look.top, look.bottom, r.to_u32() * FULL / 4)
+        let bits = std.bytes.of_str(rows[r])
+        for i: u64 in 0..bits.len() {
+            if bits[i] != '#' { continue }
+            let px = x + i.to_i64() * scale
+            let py = y + r.to_i64() * scale
+            if is_edge { c.fill(px - 1, py - 1, scale + 2, scale + 3, look.edge) } else { c.fill(px, py, scale, scale, ink) }
+        }
+    }
+}

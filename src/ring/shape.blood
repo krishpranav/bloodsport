@@ -1,0 +1,143 @@
+/// Solid shapes with an outline, lit from above. A `Rig` says where a figure stands, which way it
+/// faces and how big it is, so the same drawing works at every size, and facing left is the exact
+/// mirror of facing right.
+namespace bloodsport
+
+/// Where a figure stands on the canvas. Everything drawn through it is in the figure's own units.
+@derive(Copy, Eq, Show)
+pub struct Rig {
+    pub x: i64,
+    pub y: i64,
+    pub is_left: bool,
+    pub scale: f64,
+    /// How far everything is washed out towards white, of `FULL`.
+    pub glow: u32 = 0,
+    pub time: f64 = 0.0,
+}
+
+/// Light, middle and dark of one material.
+@derive(Copy, Eq, Show)
+pub struct Ramp { pub light: u32, pub base: u32, pub dark: u32 }
+
+pub const OUTLINE: u32 = 0x160C10
+
+pub fn ramp(light: u32, base: u32, dark: u32) -> Ramp { Ramp { light, base, dark } }
+
+/// One colour with no light or shadow.
+pub fn flat(color: u32) -> Ramp { Ramp { light: color, base: color, dark: color } }
+
+/// Sets a pixel given in the figure's own pixels: `x` forwards from its middle, `y` down.
+@inline
+pub fn Rig.put(r: Rig, mut c: Canvas, x: i64, y: i64, color: u32) {
+    let shown = if r.glow == 0 { color } else { mix(color, 0xFFFFFF, r.glow) }
+    c.put(if r.is_left { r.x - 1 - x } else { r.x + x }, r.y + y, shown)
+}
+
+/// `s` moved to the nearest whole pixel, so shapes keep their form while they move.
+pub fn Rig.snap(r: Rig, s: Spot) -> Spot {
+    Spot { x: nearest(s.x * r.scale).to_f64() / r.scale, y: nearest(s.y * r.scale).to_f64() / r.scale }
+}
+
+/// Part of a figure: its bounds, material, and whether it gets an outline.
+@derive(Copy)
+pub struct Part { pub left: f64, pub top: f64, pub right: f64, pub bottom: f64, pub ramp: Ramp, pub is_outlined: bool = true }
+
+/// The box around `s` reaching `r` in every direction.
+pub fn part_around(s: Spot, r: f64, material: Ramp) -> Part {
+    Part { left: s.x - r, top: s.y - r, right: s.x + r, bottom: s.y + r, ramp: material }
+}
+
+/// Draws every point for which `inside` holds: light along the top, dark below and behind.
+pub fn Rig.draw(r: Rig, mut c: Canvas, p: Part, inside: |f64, f64| -> bool) {
+    let x0 = floor_of(p.left * r.scale) - 2
+    let y0 = floor_of(p.top * r.scale) - 2
+    let w = floor_of(p.right * r.scale) + 4 - x0
+    let h = floor_of(p.bottom * r.scale) + 4 - y0
+    let mask: Vec<bool> = Vec.filled((w * h).to_u64(), false)
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let u = ((x0 + x).to_f64() + 0.5) / r.scale
+            let v = ((y0 + y).to_f64() + 0.5) / r.scale
+            if inside(u, v) { mask[(y * w + x).to_u64()] = true }
+        }
+    }
+    let rim = std.num.max(nearest(r.scale), 1)
+    for y in 0..h {
+        for x in 0..w {
+            if is_in(mask, w, h, x, y) {
+                let color = if !is_in(mask, w, h, x, y - rim) {
+                    p.ramp.light
+                } else if !is_in(mask, w, h, x, y + rim) || !is_in(mask, w, h, x - rim, y) {
+                    p.ramp.dark
+                } else {
+                    p.ramp.base
+                }
+                r.put(mut c, x0 + x, y0 + y, color)
+            } else if p.is_outlined && has_neighbour(mask, w, h, x, y) {
+                r.put(mut c, x0 + x, y0 + y, OUTLINE)
+            }
+        }
+    }
+}
+
+@inline
+priv fn is_in(mask: Vec<bool>, w: i64, h: i64, x: i64, y: i64) -> bool { x >= 0 && y >= 0 && x < w && y < h && mask[(y * w + x).to_u64()] }
+
+@inline
+priv fn has_neighbour(mask: Vec<bool>, w: i64, h: i64, x: i64, y: i64) -> bool {
+    is_in(mask, w, h, x - 1, y) || is_in(mask, w, h, x + 1, y) || is_in(mask, w, h, x, y - 1) || is_in(mask, w, h, x, y + 1)
+}
+
+/// A disc.
+pub fn Rig.ball(r: Rig, mut c: Canvas, s: Spot, radius: f64, material: Ramp) {
+    r.draw(mut c, part_around(s, radius, material), { x, y => is_within(x - s.x, y - s.y, radius) })
+}
+
+@inline
+pub fn is_within(x: f64, y: f64, radius: f64) -> bool { x * x + y * y <= radius * radius }
+
+/// A rounded bar from `a` to `b`, `ra` thick at one end and `rb` at the other.
+pub fn Rig.limb(r: Rig, mut c: Canvas, a: Spot, b: Spot, ra: f64, rb: f64, material: Ramp) {
+    let reach = std.f64.max(ra, rb)
+    let p = Part {
+        left: std.f64.min(a.x, b.x) - reach, top: std.f64.min(a.y, b.y) - reach,
+        right: std.f64.max(a.x, b.x) + reach, bottom: std.f64.max(a.y, b.y) + reach, ramp: material,
+    }
+    r.draw(mut c, p, { x, y => in_limb(x, y, a, b, ra, rb) })
+}
+
+/// Whether `(x, y)` is in the rounded bar from `a` to `b`.
+pub fn in_limb(x: f64, y: f64, a: Spot, b: Spot, ra: f64, rb: f64) -> bool {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = std.f64.max(dx * dx + dy * dy, 0.0001)
+    let k = std.f64.clamp(((x - a.x) * dx + (y - a.y) * dy) / len2, 0.0, 1.0)
+    is_within(x - a.x - dx * k, y - a.y - dy * k, ra + (rb - ra) * k)
+}
+
+/// Whether `(x, y)` is in a box around the origin reaching `w` and `h`, with corners of radius `round`.
+pub fn in_round_box(x: f64, y: f64, w: f64, h: f64, round: f64) -> bool {
+    let dx = std.f64.max(std.f64.abs(x) - w + round, 0.0)
+    let dy = std.f64.max(std.f64.abs(y) - h + round, 0.0)
+    is_within(dx, dy, round)
+}
+
+/// Stamps a small picture, `#` for ink, with its middle at `s`. The picture stays upright unless the
+/// figure lies down (`is_flat`), and writing stays readable whichever way the figure faces.
+pub fn Rig.stamp(r: Rig, mut c: Canvas, s: Spot, rows: [str], color: u32, is_flat: bool, is_writing: bool) {
+    let k = std.num.max(nearest(r.scale), 1)
+    let h = rows.len().to_i64()
+    let w = rows[0].len().to_i64()
+    let left = nearest(s.x * r.scale - (if is_flat { h } else { w } * k).to_f64() / 2.0)
+    let top = nearest(s.y * r.scale - (if is_flat { w } else { h } * k).to_f64() / 2.0)
+    for row: i64 in 0..h {
+        let bits = std.bytes.of_str(rows[row.to_u64()])
+        for col: i64 in 0..w {
+            let from = if is_writing && r.is_left { w - 1 - col } else { col }
+            if bits[from.to_u64()] != '#' { continue }
+            // Lying on its back, a figure's up points backwards.
+            let (px, py) = if is_flat { (row, w - 1 - col) } else { (col, row) }
+            for dy: i64 in 0..k { for dx: i64 in 0..k { r.put(mut c, left + px * k + dx, top + py * k + dy, color) } }
+        }
+    }
+}

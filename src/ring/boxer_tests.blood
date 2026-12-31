@@ -1,0 +1,94 @@
+namespace bloodsport
+
+priv const FLOOR_COLOR: u32 = 0x445566
+
+priv fn draw_one(body: Body, s: Stance, is_left: bool, scale: f64) -> Canvas {
+    let c = Canvas.new(240, 200)
+    c.fill(0, 0, 240, 200, FLOOR_COLOR)
+    let rig = Rig { x: 120, y: 150, is_left, scale, time: 0.2 }
+    draw_boxer(mut c, rig, Boxer { body, corner: .Blue }, Act { pose: s.pose(), face: .Hurt, bruises: if body is .Referee { 0 } else { 2 } })
+    c
+}
+
+test "facing left is the exact mirror of facing right, for everyone in every pose" {
+    for body in ALL_BODIES {
+        for s in ALL_STANCES {
+            let right = draw_one(body, s, false, 1.0)
+            let left = draw_one(body, s, true, 1.0)
+            for y: i64 in 0..200 { for x: i64 in 0..240 { assert right.at(x, y) == left.at(239 - x, y) } }
+        }
+    }
+}
+
+test "everyone in every pose stays inside the space a fighter needs, at every size" {
+    for scale in [0.75f64, 1.0, 1.5, 2.25] {
+        for body in ALL_BODIES {
+            for s in ALL_STANCES {
+                let c = draw_one(body, s, false, scale)
+                let painted = 0u64
+                for y: i64 in 0..200 {
+                    for x: i64 in 0..240 {
+                        if c.at(x, y) == FLOOR_COLOR { continue }
+                        painted += 1
+                        let up = (150 - y).to_f64()
+                        let out = std.f64.abs((x - 120).to_f64())
+                        assert up <= 65.0 * scale + 3.0 && up >= -10.0 * scale - 3.0
+                        assert out <= 52.0 * scale + 3.0
+                    }
+                }
+                assert painted.to_f64() > 500.0 * scale * scale
+            }
+        }
+    }
+}
+
+/// Pixels of `body` that touch the background without an outline between.
+priv fn bare_edges(body: Body) -> u64 {
+    let c = draw_one(body, .Guard, false, 1.0)
+    let bare = 0u64
+    for y: i64 in 1..199 {
+        for x: i64 in 1..239 {
+            let here = c.at(x, y)
+            if here == FLOOR_COLOR || here == OUTLINE { continue }
+            let is_bare = c.at(x - 1, y) == FLOOR_COLOR || c.at(x + 1, y) == FLOOR_COLOR || c.at(x, y - 1) == FLOOR_COLOR || c.at(x, y + 1) == FLOOR_COLOR
+            if is_bare { bare += 1 }
+        }
+    }
+    bare
+}
+
+test "the fighter's outline has no gaps" {
+    let found: Vec<str> = ["$body ${bare_edges(body)}" for body in ALL_BODIES if bare_edges(body) > 0]
+    // Kimi's star floats beside its head, and OpenCode's eyes float in the hole of its head.
+    assert std.text.join(found, ", ") == "Body.Kimi 4, Body.OpenCode 3"
+}
+
+test "every agent has its own character, and models and repeats keep it" {
+    assert Body.of_label("claude") == .Claude && Body.of_label("claude:opus") == .Claude && Body.of_label("codex-2") == .Codex
+    assert Body.of_label("agy") == .Antigravity && Body.of_label("copilot:gpt-5") == .Copilot
+    assert Body.of_label("jab") == .Stranger && Body.of_label("") == .Stranger
+}
+
+test "two of the same agent wear different shorts, and every corner has its own gloves" {
+    let first = Body.Claude.outfit(.Red, true)
+    let second = Body.Claude.outfit(.Blue, true)
+    assert first.shorts != second.shorts && first.gloves != second.gloves && first.skin == second.skin
+    assert Body.Claude.outfit(.Red, false).shorts != Corner.Red.leather()
+}
+
+test "limbs bend the right way and straighten when the target is too far" {
+    let shoulder = Spot { x: 0.0, y: 0.0 }
+    let elbow = joint_between(shoulder, Spot { x: 10.0, y: 0.0 }, 10.0, 10.0, 1.0)
+    assert elbow.y > 5.0
+    assert joint_between(shoulder, Spot { x: 10.0, y: 0.0 }, 10.0, 10.0, -1.0).y < -5.0
+    let straight = joint_between(shoulder, Spot { x: 100.0, y: 0.0 }, 10.0, 10.0, 1.0)
+    assert std.f64.abs(straight.y) < 1.1 && straight.x > 9.0
+    let _ = joint_between(shoulder, shoulder, 10.0, 10.0, 1.0)
+}
+
+test "moving between poses starts at one and ends at the other" {
+    let a = Stance.Guard.pose()
+    let b = Stance.Down.pose()
+    assert a.towards(b, 0.0) == a && a.towards(b, 1.0) == b
+    assert a.alive(0.0, 1.0) == a
+}

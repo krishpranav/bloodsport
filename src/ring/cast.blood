@@ -1,0 +1,104 @@
+/// Who steps into the ring for each agent. The characters are Bloodsport's own: each one plays on
+/// its agent's name or habits, and none copies a logo or a mascot.
+namespace bloodsport
+
+/// A character.
+@derive(Copy, Eq, Show)
+pub enum Body {
+    /// A sunburst with manners.
+    Claude,
+    /// A cloud in a helmet, with a prompt for a face.
+    Codex,
+    /// Never touches the floor.
+    Antigravity,
+    /// A four-pointed star.
+    Gemini,
+    /// A crescent moon with a star.
+    Kimi,
+    /// Its head is an open square: you can see right through it.
+    OpenCode,
+    /// Flight cap, goggles, scarf.
+    Copilot,
+    /// All point.
+    Cursor,
+    /// A hood, for any command of your own.
+    Stranger,
+    Referee,
+}
+
+pub const ALL_BODIES: [Body; 10] = [
+    .Claude, .Codex, .Antigravity, .Gemini, .Kimi, .OpenCode, .Copilot, .Cursor, .Stranger, .Referee,
+]
+
+/// The character for the agent called `label`, like `claude`, `claude:opus` or `codex-2`.
+pub fn Body.of_label(label: str) -> Body {
+    let id = label.split(":")[0].split("-")[0].clone()
+    match id {
+        "claude" => .Claude,
+        "codex" => .Codex,
+        "agy" => .Antigravity,
+        "gemini" => .Gemini,
+        "kimi" => .Kimi,
+        "opencode" => .OpenCode,
+        "copilot" => .Copilot,
+        "cursor" => .Cursor,
+        _ => .Stranger,
+    }
+}
+
+/// What a figure wears. A fighter's gloves, boots and waistband always come from
+/// its corner.
+@derive(Copy, Eq, Show)
+pub struct Outfit { pub skin: Ramp, pub vest: Ramp, pub shorts: Ramp, pub gloves: Ramp, pub boots: Ramp }
+
+/// The corner's colour as shiny leather.
+pub fn Corner.leather(c: Corner) -> Ramp {
+    match c {
+        .Red => ramp(0xFF8A80, 0xE5383B, 0x96182A),
+        .Blue => ramp(0x8EC5FF, 0x2F7DE1, 0x184A94),
+        .Amber => ramp(0xFFE08A, 0xE0A526, 0x8F6212),
+        .Violet => ramp(0xDCC8FF, 0x9B6BF0, 0x5B35A3),
+    }
+}
+
+/// What `b` wears when it fights out of `corner`. A second fighter with the same body (`is_twin`)
+/// also wears shorts in its corner's colour, so the two can be told apart.
+pub fn Body.outfit(b: Body, corner: Corner, is_twin: bool) -> Outfit {
+    let gloves = corner.leather()
+    let own = b.colors(gloves)
+    if is_twin { Outfit { shorts: gloves, ..own } } else { own }
+}
+
+priv fn Body.colors(b: Body, gloves: Ramp) -> Outfit {
+    let white = ramp(0xFFFFFF, 0xE6ECFB, 0xA9B6DC)
+    match b {
+        .Claude => {
+            let clay = ramp(0xF0A386, 0xD97757, 0x9C4A30)
+            Outfit { skin: clay, vest: clay, shorts: ramp(0xFFF8EA, 0xEADFCA, 0xB3A58B), gloves, boots: gloves }
+        },
+        .Codex => Outfit { skin: ramp(0xFFFFFF, 0xD9DFF0, 0x8F99B8), vest: ramp(0x8C9CF0, 0x5B69D6, 0x353F94), shorts: ramp(0x3B4058, 0x23273A, 0x12141F), gloves, boots: gloves },
+        .Antigravity => Outfit { skin: white, vest: ramp(0x7F8DB8, 0x55628C, 0x343D5E), shorts: white, gloves, boots: gloves },
+        .Gemini => Outfit { skin: ramp(0xD5DEFF, 0x9AAAF5, 0x5A62B8), vest: ramp(0xC7A6F5, 0x9470D8, 0x5B4096), shorts: ramp(0x44508F, 0x2B3468, 0x181E40), gloves, boots: gloves },
+        .Kimi => {
+            let moon = ramp(0xFFFBE0, 0xF7E4A1, 0xC4A14E)
+            Outfit { skin: moon, vest: ramp(0x5A69C4, 0x35408C, 0x1F2657), shorts: moon, gloves, boots: gloves }
+        },
+        .OpenCode => {
+            let stone = ramp(0xFFFFFF, 0xCFCAC4, 0x86807A)
+            Outfit { skin: stone, vest: ramp(0x6D6862, 0x47433F, 0x2A2725), shorts: stone, gloves, boots: gloves }
+        },
+        .Copilot => Outfit { skin: ramp(0xF7C9A4, 0xE0A077, 0xA5694A), vest: ramp(0xB98657, 0x8A5A34, 0x573619), shorts: ramp(0x6FD6C9, 0x2F9C93, 0x1A605C), gloves, boots: gloves },
+        .Cursor => {
+            let steel = ramp(0xFFFFFF, 0xDEDEDE, 0x8C8C8C)
+            Outfit { skin: steel, vest: ramp(0x5C5C60, 0x37373B, 0x1F1F22), shorts: steel, gloves, boots: gloves }
+        },
+        .Stranger => Outfit { skin: ramp(0x8D7A9C, 0x5F4D70, 0x3A2D47), vest: gloves.muted(), shorts: ramp(0x2B2033, 0x1D1523, 0x120C17), gloves, boots: gloves },
+        .Referee => {
+            let skin = ramp(0xE3B08C, 0xBD835D, 0x82523A)
+            Outfit { skin, vest: ramp(0xFFFFFF, 0xE9E6E0, 0xAAA59C), shorts: ramp(0x3A3A42, 0x24242B, 0x141418), gloves: skin, boots: ramp(0x55555F, 0x33333B, 0x1C1C22) }
+        },
+    }
+}
+
+/// The same colour as worn cloth.
+pub fn Ramp.muted(r: Ramp) -> Ramp { ramp(mix(r.light, 0x5F4D70, 130), mix(r.base, 0x32243F, 120), mix(r.dark, 0x1D1523, 110)) }

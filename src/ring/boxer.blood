@@ -1,0 +1,93 @@
+/// Draws one whole figure from its pose.
+namespace bloodsport
+
+/// Who a figure is.
+@derive(Copy, Eq, Show)
+pub struct Boxer { pub body: Body, pub corner: Corner, pub is_twin: bool = false }
+
+/// How a figure looks at one moment.
+@derive(Copy)
+pub struct Act { pub pose: Pose, pub face: Face = .Calm, pub bruises: u64 = 0 }
+
+/// Height Antigravity hovers at.
+priv const HOVER: f64 = 5.0
+
+/// Draws `who`, back to front so the near arm covers everything.
+pub fn draw_boxer(mut c: Canvas, r: Rig, who: Boxer, act: Act) {
+    let outfit = who.body.outfit(who.corner, who.is_twin)
+    let rig = if who.body is .Antigravity {
+        Rig { y: r.y - nearest((HOVER + 1.4 * wave(r.time * 0.38)) * r.scale), ..r }
+    } else {
+        r
+    }
+    let p = snapped(rig, act.pose)
+    let is_referee = who.body is .Referee
+    draw_head_back(mut c, rig, who.body, p)
+    draw_arm(mut c, rig, p, p.back_hand, true, outfit, is_referee)
+    draw_leg(mut c, rig, p.hip, p.back_foot, outfit)
+    draw_leg(mut c, rig, p.hip, p.front_foot, outfit)
+    draw_trunk(mut c, rig, p, outfit, is_referee)
+    draw_head(mut c, rig, who.body, p, act.face, outfit.gloves)
+    if !(act.face is .Out) { draw_bruises(mut c, rig, who.body, p, act.bruises) }
+    draw_arm(mut c, rig, p, p.front_hand, false, outfit, is_referee)
+}
+
+/// Every joint on a whole pixel, so nothing shimmers while it moves.
+priv fn snapped(r: Rig, p: Pose) -> Pose {
+    Pose {
+        hip: r.snap(p.hip), neck: r.snap(p.neck), head: r.snap(p.head), tilt: p.tilt,
+        front_hand: r.snap(p.front_hand), back_hand: r.snap(p.back_hand),
+        front_foot: r.snap(p.front_foot), back_foot: r.snap(p.back_foot),
+    }
+}
+
+priv fn draw_arm(mut c: Canvas, r: Rig, p: Pose, hand: Spot, is_back: bool, outfit: Outfit, is_bare: bool) {
+    // Arms held high start from the outside of the shoulders.
+    let is_raised = hand.y < p.neck.y - 10.0
+    let shift = if !is_raised { 0.0 } else if is_back { -4.0 } else { 4.0 }
+    let shoulder = Spot { x: p.neck.x + shift, y: p.neck.y + 2.5 }
+    let elbow = r.snap(joint_between(shoulder, hand, 10.0, 10.0, if is_raised && is_back { -1.0 } else { 1.0 }))
+    r.limb(mut c, shoulder, elbow, 2.6, 2.3, outfit.skin)
+    r.limb(mut c, elbow, hand, 2.2, 2.0, outfit.skin)
+    r.ball(mut c, hand, if is_bare { 2.2 } else { 4.3 }, outfit.gloves)
+}
+
+priv fn draw_leg(mut c: Canvas, r: Rig, hip: Spot, foot: Spot, outfit: Outfit) {
+    let top = Spot { x: hip.x, y: hip.y + 2.0 }
+    let ankle = Spot { x: foot.x, y: foot.y - 2.0 }
+    let knee = r.snap(joint_between(top, ankle, 8.4, 8.4, -1.0))
+    r.limb(mut c, top, knee, 3.0, 2.6, outfit.skin)
+    r.limb(mut c, knee, ankle, 2.3, 2.0, outfit.skin)
+    let sole = Part { left: foot.x - 3.0, top: foot.y - 4.0, right: foot.x + 5.0, bottom: foot.y, ramp: outfit.boots }
+    r.draw(mut c, sole, { x, y =>
+        let u = x - foot.x
+        let v = y - foot.y
+        u >= -2.4 && u <= 4.0 && v >= -3.6 && v <= 0.0 && !(u > 2.4 && v < -2.2)
+    })
+}
+
+priv fn draw_trunk(mut c: Canvas, r: Rig, p: Pose, outfit: Outfit, is_striped: bool) {
+    let chest = Spot { x: p.neck.x, y: p.neck.y + 2.0 }
+    r.limb(mut c, p.hip, chest, 4.8, 6.0, outfit.vest)
+    if is_striped {
+        for k in [0.25f64, 0.6] {
+            let mid = r.snap(Spot { x: p.hip.x + (p.neck.x - p.hip.x) * k, y: p.hip.y + (p.neck.y - p.hip.y) * k })
+            let band = Part { is_outlined: false, ..part_around(mid, 7.0, flat(0x2C2C33)) }
+            r.draw(mut c, band, { x, y => std.f64.abs(y - mid.y) < 1.0 && in_limb(x, y, p.hip, chest, 4.8, 6.0) })
+        }
+    }
+    let shorts = Part { left: p.hip.x - 7.0, top: p.hip.y - 3.0, right: p.hip.x + 7.0, bottom: p.hip.y + 6.0, ramp: outfit.shorts }
+    r.draw(mut c, shorts, { x, y => in_round_box(x - p.hip.x, y - p.hip.y - 1.4, 6.0, 4.0, 1.6) })
+    let belt = Part { is_outlined: false, ramp: outfit.boots, ..shorts }
+    r.draw(mut c, belt, { x, y => y < p.hip.y - 0.8 && in_round_box(x - p.hip.x, y - p.hip.y - 1.4, 6.0, 4.0, 1.6) })
+}
+
+/// The soft shadow under a figure at `hip_x` from the middle of its feet.
+pub fn draw_shadow(mut c: Canvas, r: Rig, hip_x: f64) {
+    let reach = nearest(13.0 * r.scale)
+    let mid = r.x + nearest(hip_x * 0.8 * r.scale) * (if r.is_left { -1 } else { 1 })
+    for i in -reach..=reach {
+        let k = strength(0.5 * (1.0 - std.i64.abs(i).to_f64() / (reach + 3).to_f64()))
+        for j: i64 in 0..std.num.max(nearest(2.0 * r.scale), 1) { c.tint(mid + i, r.y + 1 + j, 0x2A1A18, k) }
+    }
+}
