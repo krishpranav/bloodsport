@@ -1,0 +1,31 @@
+namespace bloodsport
+
+priv fn stat(files: u64, added: u64, removed: u64) -> DiffStat { DiffStat { tree: "$files-$added-$removed", files, added, removed } }
+
+test "names are spoken the way people say them, and your own are left alone" {
+    assert spoken_name("claude") == "Claude" && spoken_name("claude:opus") == "Claude opus"
+    assert spoken_name("codex-2") == "Codex 2" && spoken_name("agy") == "Antigravity"
+    assert spoken_name("my-agent") == "my-agent" && spoken_name("jab") == "jab"
+}
+
+test "bigger changes make bigger punches" {
+    assert Punch.of(stat(0, 0, 0), stat(1, 12, 3)) == .Some(.Jab)
+    assert Punch.of(stat(1, 12, 3), stat(4, 30, 3)) == .Some(.Combo { count: 3 })
+    assert Punch.of(stat(1, 12, 3), stat(1, 72, 3)) == .Some(.Heavy)
+    // Taking work back counts too.
+    assert Punch.of(stat(2, 90, 0), stat(1, 10, 0)) == .Some(.Heavy)
+}
+
+test "no change is no punch, and neither is a clean folder" {
+    assert Punch.of(stat(1, 12, 3), stat(1, 12, 3)) == .None
+    assert Punch.of(stat(1, 12, 3), stat(0, 0, 0)) == .None
+    // Same counts but different contents is still work.
+    assert Punch.of(stat(1, 12, 3), DiffStat { tree: "other", files: 1, added: 12, removed: 3 }) == .Some(.Jab)
+}
+
+test "the announcer says what was measured" {
+    assert punch_call("Claude", .Jab, stat(0, 0, 0), stat(1, 12, 3)) == "Claude opens: 1 file, +12 −3"
+    assert punch_call("Codex", .Combo { count: 3 }, stat(1, 1, 0), stat(4, 64, 20)) == "Codex throws a combination: 4 files, +64 −20 so far"
+    assert down_call("Claude", 1, true) == "Claude is down. First knockdown of the night."
+    assert down_call("Claude", 3, false) == "Claude is down again: three times now"
+}

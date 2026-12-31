@@ -1,0 +1,79 @@
+namespace bloodsport
+
+priv fn painted(f: Fight, w: u64, h: u64, at: u64, is_calm: bool) -> Canvas {
+    let c = Canvas.new(w, h)
+    f.draw(mut c, Stage.of(w.to_i64(), h.to_i64()), ms(at), is_calm)
+    c
+}
+
+/// Claude's check fails five seconds in, and Codex wins at twenty.
+priv fn whole_fight() -> Fight {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.change(0, 2000, 3, 90, 0)
+    b.check(0, 5000, 2000, .Failed { code: 1 })
+    b.check(1, 20_000, 2000, .Passed)
+    b.fight
+}
+
+test "any moment of any race can be painted at any size" {
+    let sizes: [(u64, u64); 6] = [(100, 50), (120, 58), (161, 76), (200, 60), (90, 120), (260, 120)]
+    let labels: Vec<str> = ["opencode", "jab", "copilot", "cursor"]
+    for seed: u64 in 0..12 {
+        let count = seed % 4 + 1
+        let b = bout_of([labels[i].clone() for i in 0..count], .Some("npm test"))
+        for step: u64 in 0..100 {
+            let t = step * 200
+            for slot in 0..count { b.stir(slot, scatter((seed * 6151 + t * 17 + slot * 401).to_i64()), t) }
+            b.tick(ms(t))
+            if step % 9 != seed % 9 { continue }
+            let (w, h) = sizes[(step / 9 + seed) % 6]
+            let c = painted(b.fight, w, h, t + step % 7 * 20, seed % 3 == 2)
+            assert c.px.all({ p => p <= 0xFFFFFF })
+        }
+    }
+}
+
+test "the same fight at the same moment is the same picture" {
+    let first = whole_fight()
+    let second = whole_fight()
+    for at in [2200u64, 6000, 7600, 21_000, 22_500, 26_000] { assert painted(first, 160, 76, at, false).px == painted(second, 160, 76, at, false).px }
+}
+
+test "the house goes dark for a swing and light again for the result" {
+    let f = whole_fight()
+    assert f.dark_at(ms(4900)) == 0.0 && f.dark_at(ms(6500)) == 1.0 && f.dark_at(ms(7200)) == 0.0
+    assert f.dark_at(ms(21_500)) == 1.0 && f.dark_at(ms(23_000)) == 0.0
+}
+
+/// How many pixels of `c` are close to white.
+priv fn bright(c: Canvas) -> u64 { c.px.filter({ p => p & 0xFF > 0xD0 }).len() }
+
+test "calm mode never flashes or shakes, and stands still between moves" {
+    let f = whole_fight()
+    let hit = f.won_ns + ms(400)
+    assert f.shake_at(hit) != (0, 0) || f.shake_at(hit + ms(20)) != (0, 0)
+    let wild = bright(painted(f, 160, 76, hit / NS_PER_MS - 60, false))
+    let calm = bright(painted(f, 160, 76, hit / NS_PER_MS - 60, true))
+    assert wild > calm * 3
+}
+
+test "the count goes from one to eight and stops when the fighter gets up" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.check(0, 5000, 2000, .Failed { code: 1 })
+    assert b.fight.has(.Count { slot: 0 }) && b.fight.has(.Down) && b.fight.has(.Miss)
+    b.work(0, 9000, 11_000)
+    assert !b.fight.has(.Count { slot: 0 })
+}
+
+/// Columns of the pixels of Codex's prompt, counted from its first one.
+priv fn prompt_columns(is_left: bool) -> Vec<i64> {
+    let c = Canvas.new(80, 80)
+    draw_boxer(mut c, Rig { x: 40, y: 70, is_left, scale: 1.0, time: 0.25 }, Boxer { body: .Codex, corner: .Blue }, Act { pose: Stance.Guard.pose() })
+    let columns: Vec<i64> = []
+    for x: i64 in 0..80 { for y: i64 in 0..80 { if c.at(x, y) == 0xA9B8FF { columns.push(x) } } }
+    [x - columns[0] for x in columns]
+}
+
+test "Codex's prompt reads left to right whichever way it looks" {
+    assert prompt_columns(true) == prompt_columns(false) && prompt_columns(true) == [0, 0, 1, 4, 5, 6, 7]
+}

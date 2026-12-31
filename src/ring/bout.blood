@@ -1,0 +1,106 @@
+/// Paints the whole ring at one moment.
+namespace bloodsport
+
+/// Size of the referee's step back from the fighters, in ring units.
+priv const REFEREE_DEPTH: f64 = -7.0
+
+/// How long ago the race began, in seconds, for things that move by themselves.
+priv fn seconds(now_ns: u64) -> f64 { now_ns.to_f64() / NS_PER_SEC.to_f64() }
+
+priv fn face_of(stance: Stance, is_glad: bool) -> Face {
+    match stance {
+        .Fly | .Down => .Out,
+        .Hurt | .Whiff | .Kneel => .Hurt,
+        .Win => .Glad,
+        .Sit => .Asking,
+        _ => if is_glad { .Glad } else { .Calm },
+    }
+}
+
+priv fn is_punch(s: Stance) -> bool { s is .Jab | .Cross | .Low | .Upper | .Whiff }
+
+/// The pose shown for `seen`: standing figures breathe, and one winding up trembles.
+priv fn living(seen: Seen, mode: Mode, slot: u64, t: f64) -> Pose {
+    if !seen.is_still || seen.stance is .Down | .Fly { return seen.pose }
+    let phase = slot.to_f64() * 0.31
+    if mode is .Swinging { .. } { return seen.pose.alive(t * 3.0 + phase, 0.35) }
+    let energy = if mode is .Fighting { 1.0 } else { 0.6 }
+    seen.pose.alive(t * (0.5 + 0.45 * energy) + phase, energy)
+}
+
+/// Paints the ring. With `is_calm` nothing flashes, shakes or falls.
+pub fn Fight.draw(f: Fight, mut c: Canvas, s: Stage, now_ns: u64, is_calm: bool) {
+    let t = seconds(now_ns)
+    let dark = f.dark_at(now_ns)
+    let cheer = if is_calm { 0.0 } else { f.cheer_at(now_ns) * (1.0 - dark) }
+    s.draw(mut c, Mood { light: 1.0 - 0.8 * dark, cheer }, if is_calm { 0.0 } else { t })
+    f.draw_spots(mut c, s, now_ns, dark, if is_calm { 0.0 } else { t })
+    f.draw_words(mut c, s, now_ns)
+    f.draw_referee(mut c, s, now_ns, t)
+    for slot in f.back_to_front(now_ns) { f.draw_side(mut c, s, slot, now_ns, t) }
+    f.draw_count(mut c, s, now_ns)
+    f.draw_towels(mut c, s, now_ns)
+    f.draw_bursts(mut c, s, now_ns)
+    s.draw_front(mut c)
+    if is_calm { return }
+    f.draw_confetti(mut c, s, now_ns)
+    f.draw_flash_over(mut c, now_ns)
+}
+
+/// Lights on whoever swings, beating like a heart, and on the champion.
+priv fn Fight.draw_spots(f: Fight, mut c: Canvas, s: Stage, now_ns: u64, dark: f64, t: f64) {
+    if dark <= 0.0 { return }
+    let beat = std.f64.max(0.0, wave(t * 1.15) - 0.7) * 3.0
+    for d in f.darks {
+        if now_ns < d.from_ns || now_ns.saturating_sub(ms(150)) > d.to_ns { continue }
+        s.spotlight(mut c, s.mid + s.px(f.sides[d.slot].track.at(now_ns).x), 27.0 + beat * 3.0, (0.34 + beat * 0.08) * dark)
+    }
+}
+
+priv fn Fight.draw_referee(f: Fight, mut c: Canvas, s: Stage, now_ns: u64, t: f64) {
+    let seen = f.referee.at(now_ns)
+    let rig = Rig { time: t, ..s.rig(seen.x, REFEREE_DEPTH, seen.is_left) }
+    let pose = if seen.is_still { seen.pose.alive(t * 0.35, 0.5) } else { seen.pose }
+    draw_shadow(mut c, rig, pose.hip.x)
+    draw_boxer(mut c, rig, Boxer { body: .Referee, corner: .Red }, Act { pose })
+    f.draw_card(mut c, rig, pose, now_ns)
+}
+
+/// Fighters in the order they are painted: whoever is down first, whoever punches last.
+priv fn Fight.back_to_front(f: Fight, now_ns: u64) -> Vec<u64> {
+    let ranked: Vec<(u64, u64)> = []
+    for slot: u64 in 0..f.sides.len() {
+        let stance = f.sides[slot].track.at(now_ns).stance
+        let rank: u64 = if stance is .Down | .Sit { 0 } else if is_punch(stance) { 2 } else { 1 }
+        ranked.push((rank, slot))
+    }
+    ranked.sort()
+    [r.1 for r in ranked]
+}
+
+priv fn Fight.draw_side(f: Fight, mut c: Canvas, s: Stage, slot: u64, now_ns: u64, t: f64) {
+    let side = f.sides[slot]
+    let seen = side.track.at(now_ns)
+    let pose = living(seen, side.mode, slot, t)
+    let beat = std.f64.max(0.0, wave(t * 1.15) - 0.7) * 3.0
+    let glow = if side.mode is .Swinging { .. } && seen.stance is .Coil { strength(0.05 + 0.14 * beat) } else { 0 }
+    let rig = Rig { time: t + slot.to_f64() * 0.7, glow, ..s.rig(seen.x, 0.0, seen.is_left) }
+    let gloves = side.who.corner.leather()
+    draw_shadow(mut c, rig, pose.hip.x)
+    if seen.stance is .Sit { draw_stool(mut c, rig, gloves) }
+    // A knockdown marks a fighter only once it has landed.
+    let is_landed = !(seen.stance is .Coil | .Whiff | .Fly)
+    let bruises = if is_landed { side.downs } else { side.downs.saturating_sub(1) }
+    let is_glad = f.champion == .Some(slot) && now_ns > f.won_ns + ms(800)
+    draw_boxer(mut c, rig, side.who, Act { pose, face: face_of(seen.stance, is_glad), bruises })
+    if is_punch(seen.stance) && !seen.is_still {
+        draw_trail(mut c, rig, if seen.stance is .Jab | .Low { pose.front_hand } else { pose.back_hand }, gloves.light)
+    }
+}
+
+/// The stool under a resting fighter.
+pub fn draw_stool(mut c: Canvas, r: Rig, pad: Ramp) {
+    let steel = ramp(0xD8D2CC, 0x9A938E, 0x5E5855)
+    for x in [-4.0f64, 3.0] { r.limb(mut c, Spot { x, y: -6.0 }, Spot { x: x * 1.3, y: -1.0 }, 0.8, 0.8, steel) }
+    r.draw(mut c, Part { left: -6.0, top: -9.0, right: 6.0, bottom: -6.0, ramp: pad }, { x, y => std.f64.abs(x) <= 6.0 && y >= -8.6 && y < -6.0 })
+}

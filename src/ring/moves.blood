@@ -1,0 +1,379 @@
+/// The moves the director can order. Each one books poses on the fighters' tracks and the effects
+/// that go with them.
+namespace bloodsport
+
+/// How far apart two fighters stand when a punch lands.
+priv const ARM: f64 = 30.0
+/// How far from the middle someone can lie with their head still inside the ropes.
+priv const LYING: f64 = 41.0
+/// How far apart they stand when a big swing misses.
+priv const MISS: f64 = 38.0
+/// A punch that would have to wait longer than this isn't shown.
+priv const BACKLOG_NS: u64 = 1_500_000_000
+/// How often a working fighter feints when nothing else happens.
+priv const FEINT_NS: u64 = 1_700_000_000
+/// How far ahead feints are booked, so one never starts before the director has looked.
+priv const LEAD_NS: u64 = 300_000_000
+/// How long one count of the referee takes, and how far the referee counts.
+pub const COUNT_NS: u64 = 650_000_000
+pub const COUNT_TO: u64 = 8
+
+/// 1.0 when `slot` looks right, -1.0 when it looks left.
+priv fn Side.dir(s: Side) -> f64 { if s.track.keys[s.track.keys.len() - 1].is_left { -1.0 } else { 1.0 } }
+
+/// Who `slot` can hit: its own partner if that one is fighting, or whoever is nearest.
+pub fn Fight.rival_of(f: Fight, slot: u64) -> Option<u64> {
+    let partner = if slot % 2 == 0 { slot + 1 } else { slot - 1 }
+    if partner < f.sides.len() && f.sides[partner].mode is .Fighting { return .Some(partner) }
+    let best: Option<u64> = .None
+    let gap = 1.0e9
+    for other: u64 in 0..f.sides.len() {
+        if other == slot || !(f.sides[other].mode is .Fighting) { continue }
+        let d = std.f64.abs(f.sides[other].home - f.sides[slot].home)
+        if d < gap { gap = d; best = .Some(other) }
+    }
+    best
+}
+
+/// Milliseconds to cover `far` ring units.
+priv fn step_ms(far: f64) -> u64 { 130 + (std.f64.min(std.f64.abs(far), 100.0) * 3.0).to_u64() }
+
+/// How long `slot` needs to get from where it is at `at` to `x`, but no less than `least_ms`.
+priv fn Fight.walk_ns(f: Fight, slot: u64, at: u64, x: f64, least_ms: u64) -> u64 {
+    ms(std.num.max(least_ms, step_ms(x - f.sides[slot].track.at(at).x)))
+}
+
+/// Has `slot` drop what it does at `at` and be on guard at home, `spare` milliseconds before the time
+/// returned: `wanted_ms` later, or as long as the way home takes.
+priv fn Fight.call_home(mut f: Fight, slot: u64, at: u64, wanted_ms: u64, spare: u64) -> u64 {
+    f.sides[slot].track.cut(at)
+    let away = f.sides[slot].track.at(at).x - f.sides[slot].home
+    // A few steps can be taken as part of the next move.
+    if std.f64.abs(away) < 10.0 { return at + ms(wanted_ms) }
+    let walk = step_ms(away)
+    f.sides[slot].track.add(at + ms(walk), .Guard, f.sides[slot].home, ms(walk))
+    at + ms(std.num.max(wanted_ms, walk + spare))
+}
+
+/// When `slot` could start something new.
+priv fn Fight.ready_ns(f: Fight, slot: u64, now_ns: u64) -> u64 { std.num.max(now_ns, f.sides[slot].track.end_ns()) }
+
+/// A punch: at the rival, or at the air when nobody is there to hit.
+pub fn Fight.throw(mut f: Fight, slot: u64, punch: Punch, now_ns: u64) {
+    let .Some(rival) = f.rival_of(slot) else { return f.shadow_box(slot, now_ns) }
+    let start = std.num.max(f.ready_ns(slot, now_ns), f.ready_ns(rival, now_ns))
+    if start - now_ns > BACKLOG_NS { return }
+    let home = f.sides[slot].home
+    let is_left = f.sides[rival].home < home
+    let dir = if is_left { -1.0 } else { 1.0 }
+    let spot = f.sides[rival].home - dir * ARM
+    let walk = step_ms(spot - home)
+    f.sides[rival].track.add_facing(start, .Guard, f.sides[rival].home, 0, !is_left)
+    let hits: Vec<(Stance, u64)> = match punch {
+        .Jab => [(.Jab, 0)],
+        .Combo { count } => if count > 2 { [(.Jab, 0), (.Low, 190), (.Cross, 400)] } else { [(.Jab, 0), (.Cross, 210)] },
+        .Heavy => [(.Coil, 0), (.Upper, 280)],
+    }
+    let last = hits.len() - 1
+    for i: u64 in 0..hits.len() {
+        let (stance, after) = hits[i]
+        let at = start + ms(walk + after)
+        f.sides[slot].track.add_facing(at, stance, spot, if i == 0 { ms(walk) } else { ms(130) }, is_left)
+        if stance is .Coil { continue }
+        // Light punches are often blocked; the last of a set lands.
+        let is_clean = i == last && (hits.len() > 1 || scatter((at / NS_PER_MS).to_i64()) > 0.4)
+        f.land(rival, at, dir, is_clean, punch is .Heavy)
+    }
+    let over = start + ms(walk) + ms(hits[last].1 + 260)
+    f.sides[slot].track.add(over + ms(walk), .Guard, home, ms(walk))
+    f.sides[rival].track.add(over + ms(200), .Guard, f.sides[rival].home, ms(200))
+}
+
+/// A punch reaching `rival` at `at`, going `dir`.
+priv fn Fight.land(mut f: Fight, rival: u64, at: u64, dir: f64, is_clean: bool, is_heavy: bool) {
+    let home = f.sides[rival].home
+    let push = if is_heavy { 9.0 } else if is_clean { 4.0 } else { 1.5 }
+    f.sides[rival].track.add(at + ms(60), if is_clean { .Hurt } else { .Block }, home + dir * push, ms(if is_clean { 60 } else { 110 }))
+    f.show(at, .Burst { x: home - dir * 5.0, y: if is_clean { -37.0 } else { -34.0 }, size: if is_heavy { 11.0 } else if is_clean { 7.0 } else { 4.0 } })
+    if is_heavy { f.show(at, .Shake { power: 2 }) }
+}
+
+/// Two jabs at nobody.
+priv fn Fight.shadow_box(mut f: Fight, slot: u64, now_ns: u64) {
+    let start = f.ready_ns(slot, now_ns)
+    if start - now_ns > BACKLOG_NS { return }
+    let home = f.sides[slot].home
+    let dir = f.sides[slot].dir()
+    f.sides[slot].track.add(start + ms(150), .Jab, home + dir * 3.0, ms(130))
+    f.sides[slot].track.add(start + ms(330), .Cross, home + dir * 5.0, ms(130))
+    f.sides[slot].track.add(start + ms(700), .Guard, home, ms(200))
+}
+
+/// Keeps working fighters moving between punches: a jab that is caught or falls short. Feints fall
+/// on a fixed beat, and only while the agent is printing.
+pub fn Fight.feint(mut f: Fight, race: Race, now_ns: u64) {
+    for slot: u64 in 0..f.sides.len() {
+        let beat = (now_ns + LEAD_NS + slot * FEINT_NS / 2) / FEINT_NS
+        if beat <= f.sides[slot].feint { continue }
+        f.sides[slot].feint = beat
+        if !(f.sides[slot].mode is .Fighting) || race.fighters[slot].is_quiet(now_ns) || race.fighters[slot].pulse_at(now_ns, 1) == 0 { continue }
+        if f.sides[slot].track.end_ns() > now_ns { continue }
+        let at = std.num.max((beat * FEINT_NS).saturating_sub(slot * FEINT_NS / 2), now_ns)
+        let kind = scatter((beat * 7 + slot * 3).to_i64())
+        let .Some(rival) = f.rival_of(slot) else {
+            if kind > 0.5 { f.shadow_box(slot, at) }
+            continue
+        }
+        if f.sides[rival].track.end_ns() > now_ns || kind < 0.25 { continue }
+        let home = f.sides[slot].home
+        let is_left = f.sides[rival].home < home
+        let dir = if is_left { -1.0 } else { 1.0 }
+        // One feint in three reaches the rival's gloves.
+        let is_caught = kind > 0.7
+        let spot = if is_caught { f.sides[rival].home - dir * ARM } else { home + dir * 5.0 }
+        let walk = std.num.min(step_ms(spot - home), 300)
+        f.sides[slot].track.add_facing(at + ms(walk), if kind > 0.5 { .Jab } else { .Guard }, spot, ms(walk), is_left)
+        f.sides[slot].track.add(at + ms(walk * 2 + 160), .Guard, home, ms(walk))
+        if !is_caught { continue }
+        f.sides[rival].track.add_facing(at + ms(walk), .Block, f.sides[rival].home, ms(110), !is_left)
+        f.sides[rival].track.add(at + ms(walk + 300), .Guard, f.sides[rival].home, ms(160))
+        f.show(at + ms(walk), .Burst { x: f.sides[rival].home - dir * 7.0, y: -36.0, size: 3.0 })
+    }
+}
+
+/// The big swing begins: the fighter coils and stays coiled until the result.
+pub fn Fight.wind_up(mut f: Fight, slot: u64, since_ns: u64) {
+    if f.sides[slot].mode is .Champion | .Beaten { return }
+    let side_x = f.sides[slot].home
+    f.sides[slot].mode = .Swinging { since_ns }
+    f.sides[slot].track.cut(since_ns)
+    let walk = f.walk_ns(slot, since_ns, side_x, 350)
+    f.sides[slot].track.add(since_ns + walk, .Coil, side_x, walk)
+    f.darks.push(Dark { slot, from_ns: since_ns, to_ns: 0xFFFF_FFFF_FFFF_FFFF })
+}
+
+/// The house lights come back at `at`, once `slot`'s swing is over.
+priv fn Fight.lights_up(mut f: Fight, slot: u64, at: u64) {
+    for i: u64 in 0..f.darks.len() {
+        if f.darks[i].slot == slot && f.darks[i].to_ns > at { f.darks[i].to_ns = at }
+    }
+}
+
+/// When a result that came in at `now_ns` is shown.
+priv fn Fight.reveal_ns(f: Fight, slot: u64, now_ns: u64) -> u64 {
+    if f.sides[slot].mode is .Swinging { since_ns } { std.num.max(now_ns, since_ns + SWING_NS) } else { now_ns }
+}
+
+/// The nearest place to `x` where a fighter falling towards `dir` lies in full view.
+priv fn landing_at(x: f64, dir: f64) -> f64 { if dir < 0.0 { std.f64.max(x, -LYING) } else { std.f64.min(x, LYING) } }
+
+/// The swing misses, the rival counters, and the fighter goes down. Returns when it hits the floor.
+pub fn Fight.knock_down(mut f: Fight, slot: u64, now_ns: u64) -> u64 {
+    let at = f.reveal_ns(slot, now_ns)
+    f.lights_up(slot, at)
+    let home = f.sides[slot].home
+    let rival = f.rival_of(slot)
+    let dir = if rival is .Some(r) { if f.sides[r].home < home { -1.0 } else { 1.0 } } else { f.sides[slot].dir() }
+    f.sides[slot].mode = .Resting
+    f.sides[slot].track.cut(at)
+    let reach = if rival is .Some(r) { f.sides[r].home - dir * MISS } else { home + dir * 6.0 }
+    let lunge = f.walk_ns(slot, at, reach, 0)
+    let missed = at + lunge
+    if rival is .Some(r) { missed = f.call_home(r, at, lunge / NS_PER_MS, 150) }
+    let floor = missed + ms(840)
+    f.sides[slot].track.add_facing(missed, .Whiff, reach, missed - at, dir < 0.0)
+    if rival is .Some(r) { f.counter(r, missed, dir, reach) }
+    // It lands a few steps back from where it was hit.
+    let landing = landing_at(reach - dir * 16.0, -dir)
+    f.sides[slot].track.add(missed + ms(600), .Fly, landing + dir * 6.0, ms(260))
+    f.sides[slot].track.add(floor, .Down, landing, ms(240))
+    f.show(missed, .Miss)
+    f.show(floor, .Shake { power: 3 })
+    f.show(floor, .Down)
+    f.count_over(slot, landing, floor)
+    let seat = floor + COUNT_NS * (COUNT_TO + 1)
+    f.sides[slot].free_ns = floor + ms(900)
+    f.sides[slot].track.add(seat + ms(400), .Kneel, landing, ms(400))
+    f.sides[slot].track.add(seat + ms(1000), .Sit, home, ms(step_ms(landing - home) + 200))
+    floor
+}
+
+/// The rival leans out of the swing and answers with an uppercut.
+priv fn Fight.counter(mut f: Fight, rival: u64, missed: u64, dir: f64, reach: f64) {
+    let home = f.sides[rival].home
+    let hit = missed + ms(340)
+    f.sides[rival].track.add_facing(missed, .Coil, home + dir * 8.0, ms(150), dir > 0.0)
+    f.sides[rival].track.add(hit, .Upper, home + dir * 4.0, ms(150))
+    f.sides[rival].track.add(hit + ms(800), .Guard, home, ms(300))
+    f.show(hit, .Burst { x: reach + dir * 22.0, y: -36.0, size: 12.0 })
+    f.show(hit, .Shake { power: 2 })
+}
+
+/// The referee walks over and counts.
+priv fn Fight.count_over(mut f: Fight, slot: u64, x: f64, floor: u64) {
+    // The referee stands by its feet, on the side of the middle.
+    let is_left = x < 0.0
+    let spot = x + (if is_left { 24.0 } else { -24.0 })
+    let from = f.send_referee(floor, .Point, spot, is_left)
+    f.show(from, .Count { slot })
+    f.dismiss_referee(from + COUNT_NS * COUNT_TO)
+}
+
+/// Sends the referee to `spot` from `at` on, and returns when they get there.
+priv fn Fight.send_referee(mut f: Fight, at: u64, stance: Stance, spot: f64, is_left: bool) -> u64 {
+    f.referee.cut(at)
+    let there = at + ms(step_ms(spot - f.referee.at(at).x) + 170)
+    f.referee.add_facing(there, stance, spot, there - at, is_left)
+    there
+}
+
+/// Sends the referee back to the side of the ring at `at`.
+priv fn Fight.dismiss_referee(mut f: Fight, at: u64) {
+    let home = f.referee_home()
+    let walk = ms(step_ms(home - f.referee.at(at).x) + 270)
+    f.referee.add_facing(at + walk, .Stand, home, walk, false)
+    f.referee.add_facing(at + walk + ms(10), .Stand, home, 0, true)
+}
+
+/// Back to the stool without a knockdown.
+pub fn Fight.sit(mut f: Fight, slot: u64, now_ns: u64) {
+    f.sides[slot].mode = .Resting
+    f.sides[slot].track.cut(now_ns)
+    let walk = f.walk_ns(slot, now_ns, f.sides[slot].home, 450)
+    f.sides[slot].track.add(now_ns + walk, .Sit, f.sides[slot].home, walk)
+    f.sides[slot].free_ns = now_ns + walk
+}
+
+/// Up again, from the floor or the stool.
+pub fn Fight.get_up(mut f: Fight, slot: u64, now_ns: u64) {
+    let home = f.sides[slot].home
+    let is_down = f.sides[slot].track.at(now_ns).stance is .Down | .Fly | .Kneel
+    let is_champion = f.champion == .Some(slot)
+    f.sides[slot].mode = if f.champion.is_none() { .Fighting } else if is_champion { .Champion } else { .Beaten }
+    f.sides[slot].track.cut(now_ns)
+    if is_down { f.sides[slot].track.add(now_ns + ms(400), .Kneel, f.sides[slot].track.at(now_ns).x, ms(350)) }
+    let walk = step_ms(f.sides[slot].track.at(now_ns).x - home) + 250
+    f.sides[slot].track.add(now_ns + ms(if is_down { 400 + walk } else { walk }), .Guard, home, ms(walk))
+    // The count stops the moment the fighter moves.
+    f.cues = f.cues.filter({ m => !(m.effect == .Count { slot }) })
+    f.referee.cut(now_ns)
+    f.dismiss_referee(now_ns)
+}
+
+pub fn Fight.back_to_guard(mut f: Fight, slot: u64, now_ns: u64) {
+    f.lights_up(slot, now_ns)
+    f.sides[slot].mode = .Fighting
+    f.sides[slot].track.cut(now_ns)
+    let walk = f.walk_ns(slot, now_ns, f.sides[slot].home, 300)
+    f.sides[slot].track.add(now_ns + walk, .Guard, f.sides[slot].home, walk)
+}
+
+/// Finished in a race without a check: gloves down.
+pub fn Fight.stand_down(mut f: Fight, slot: u64, now_ns: u64) {
+    f.sides[slot].mode = .Finished
+    f.sides[slot].track.cut(now_ns)
+    let walk = f.walk_ns(slot, now_ns, f.sides[slot].home, 400)
+    f.sides[slot].track.add(now_ns + walk, .Stand, f.sides[slot].home, walk)
+}
+
+/// Passed, but not (or not yet) the winner.
+pub fn Fight.stand_up_proud(mut f: Fight, slot: u64, now_ns: u64) {
+    let at = f.reveal_ns(slot, now_ns)
+    f.lights_up(slot, at)
+    let home = f.sides[slot].home
+    f.sides[slot].mode = if f.champion.is_some() { .Beaten } else { .Finished }
+    f.sides[slot].track.cut(at)
+    let walk = f.walk_ns(slot, at, home, 300)
+    f.sides[slot].track.add(at + walk, .Win, home, walk)
+    f.sides[slot].track.add(at + ms(2200), .Stand, home, ms(400))
+}
+
+/// A punch below the belt, and a yellow card for it.
+pub fn Fight.low_blow(mut f: Fight, slot: u64, now_ns: u64) {
+    let start = f.ready_ns(slot, now_ns)
+    let home = f.sides[slot].home
+    if f.sides[slot].mode is .Fighting && f.rival_of(slot) is .Some(rival) {
+        let is_left = f.sides[rival].home < home
+        let dir = if is_left { -1.0 } else { 1.0 }
+        let spot = f.sides[rival].home - dir * ARM
+        let hit = std.num.max(start, f.ready_ns(rival, now_ns)) + ms(step_ms(spot - home))
+        f.sides[slot].track.add_facing(hit, .Low, spot, ms(step_ms(spot - home)), is_left)
+        f.sides[slot].track.add(hit + ms(700), .Guard, home, ms(300))
+        f.sides[rival].track.add_facing(hit + ms(60), .Hurt, f.sides[rival].home + dir * 4.0, ms(60), !is_left)
+        f.sides[rival].track.add(hit + ms(900), .Guard, f.sides[rival].home, ms(300))
+        f.show(hit, .Burst { x: f.sides[rival].home - dir * 3.0, y: -16.0, size: 6.0 })
+        start = hit
+    }
+    let is_left = home < 0.0
+    let there = f.send_referee(start, .Lift, home + (if is_left { 21.0 } else { -21.0 }), is_left)
+    f.show(there, .Card { slot })
+    f.dismiss_referee(there + ms(2300))
+}
+
+/// The agent's program ended without a pass: a towel flies in.
+pub fn Fight.throw_towel(mut f: Fight, slot: u64, now_ns: u64) {
+    f.sides[slot].mode = .Retired
+    f.sides[slot].track.cut(now_ns)
+    f.show(now_ns, .Towel { slot })
+    f.sides[slot].track.add(now_ns + ms(900), .Sit, f.sides[slot].home, ms(500))
+}
+
+/// The winning punch. Returns when it lands.
+pub fn Fight.knock_out(mut f: Fight, slot: u64, now_ns: u64) -> u64 {
+    let at = f.reveal_ns(slot, now_ns)
+    let rival = f.rival_of(slot)
+    let home = f.sides[slot].home
+    let hit = at + f.walk_ns(slot, at, home, 300)
+    let reach = if rival is .Some(r) { f.sides[r].home + (if f.sides[r].home < home { ARM } else { -ARM }) } else { home }
+    if rival is .Some(r) { hit = f.call_home(r, at, 150 + f.walk_ns(slot, at, reach, 0) / NS_PER_MS, 0) }
+    f.won_ns = at
+    f.lights_up(slot, at)
+    f.sides[slot].mode = .Champion
+    f.sides[slot].track.cut(at)
+    if rival is .Some(r) {
+        let is_left = f.sides[r].home < home
+        f.sides[slot].track.add_facing(hit, .Upper, reach, hit - at - ms(100), is_left)
+        f.floor_rival(r, hit, if is_left { -1.0 } else { 1.0 })
+    } else {
+        f.sides[slot].track.add(hit, .Upper, home, hit - at - ms(50))
+    }
+    f.show(hit, .Flash)
+    f.show(hit, .Shake { power: 4 })
+    f.show(hit, if rival.is_some() { .Knockout } else { .Winner })
+    for other: u64 in 0..f.sides.len() {
+        if other == slot || rival == .Some(other) { continue }
+        if f.sides[other].mode is .Fighting { f.step_aside(other, at) }
+    }
+    f.celebrate(slot, reach, hit)
+    hit
+}
+
+/// Someone else won: gloves down.
+priv fn Fight.step_aside(mut f: Fight, slot: u64, at: u64) {
+    f.sides[slot].mode = .Beaten
+    f.sides[slot].track.cut(at)
+    let walk = f.walk_ns(slot, at, f.sides[slot].home, 400)
+    f.sides[slot].track.add(at + ms(300) + walk, .Stand, f.sides[slot].home, walk)
+}
+
+/// The rival takes the winning punch, stays down for a while, and gets up a good loser.
+priv fn Fight.floor_rival(mut f: Fight, rival: u64, hit: u64, dir: f64) {
+    let home = f.sides[rival].home
+    f.sides[rival].mode = .Beaten
+    f.sides[rival].track.cut(hit)
+    let landing = landing_at(home + dir * 18.0, dir)
+    f.sides[rival].track.add_facing(hit + ms(300), .Fly, landing - dir * 4.0, ms(260), dir > 0.0)
+    f.sides[rival].track.add(hit + ms(620), .Down, landing, ms(300))
+    f.sides[rival].track.add(hit + ms(7000), .Kneel, landing, ms(500))
+    f.sides[rival].track.add(hit + ms(7600), .Stand, landing, ms(400))
+    f.sides[rival].free_ns = hit + ms(7600)
+    f.show(hit, .Burst { x: home - dir * 4.0, y: -38.0, size: 16.0 })
+}
+
+/// Arms up, and the referee lifts the winner's glove.
+priv fn Fight.celebrate(mut f: Fight, slot: u64, x: f64, hit: u64) {
+    f.sides[slot].track.add(hit + ms(1500), .Upper, x, 0)
+    f.sides[slot].track.add(hit + ms(2000), .Win, x, ms(400))
+    let _ = f.send_referee(hit + ms(1500), .Lift, x + 19.0, true)
+    f.show(hit + ms(1900), .Confetti)
+}

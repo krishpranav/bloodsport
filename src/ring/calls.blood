@@ -1,0 +1,73 @@
+/// What the announcer says. Every line comes from something Bloodsport measured; nothing is guessed
+/// from what an agent wrote.
+namespace bloodsport
+
+/// An agent's name as the announcer says it: `Claude`, `Claude opus`, `Codex 2`. Names you chose
+/// yourself are left alone.
+pub fn spoken_name(label: str) -> str {
+    let id = label.split(":")[0].clone()
+    let base = id.split("-")[0].clone()
+    let known = match base {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "agy" => "Antigravity",
+        "gemini" => "Gemini",
+        "kimi" => "Kimi",
+        "opencode" => "OpenCode",
+        "copilot" => "Copilot",
+        "cursor" => "Cursor",
+        _ => return label.clone(),
+    }
+    // Whatever follows the agent's name starts with `:` or `-`.
+    if label.len() <= base.len() + 1 { return known }
+    "$known ${label[base.len() + 1..label.len()]}"
+}
+
+/// `3 files, +64 −20`.
+pub fn work_text(s: DiffStat) -> str { "${plural(s.files, "file", "files")}, +${count_text(s.added)} −${count_text(s.removed)}" }
+
+/// How hard a punch lands, from how much changed since the last look.
+@derive(Copy, Eq, Show)
+pub enum Punch { Jab, Combo { count: u64 }, Heavy }
+
+/// Changed lines that make a punch a heavy one.
+pub const HEAVY_LINES: u64 = 60
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// The punch for a change from `before` to `after`, or `.None` when nothing changed.
+pub fn Punch.of(before: DiffStat, after: DiffStat) -> Option<Punch> {
+    let lines = apart(before.added, after.added) + apart(before.removed, after.removed)
+    let files = apart(before.files, after.files)
+    if after.files == 0 || (lines == 0 && files == 0 && before.tree == after.tree) { return .None }
+    if lines >= HEAVY_LINES { return .Some(.Heavy) }
+    if files > 1 { .Some(.Combo { count: std.num.min(files, 3) }) } else { .Some(.Jab) }
+}
+
+/// The line for a punch.
+pub fn punch_call(name: str, p: Punch, before: DiffStat, after: DiffStat) -> str {
+    let work = work_text(after)
+    if before.files == 0 {
+        return match p {
+            .Heavy => "$name opens with a big one: $work",
+            .Combo { count } => "$name opens with ${if count == 2 { "two files" } else { "a flurry" }} at once: $work",
+            .Jab => "$name opens: $work",
+        }
+    }
+    match p {
+        .Heavy => "Big one from $name: $work so far",
+        .Combo { .. } => "$name throws a combination: $work so far",
+        .Jab => "$name lands a jab: $work so far",
+    }
+}
+
+/// The line for the `nth` knockdown of `name`; `is_first` when nobody was down before.
+pub fn down_call(name: str, nth: u64, is_first: bool) -> str {
+    if is_first { return "$name is down. First knockdown of the night." }
+    if nth == 1 { return "$name is down" }
+    "$name is down again: ${number_word(nth)} times now"
+}
+
+priv fn number_word(n: u64) -> str {
+    match n { 2 => "two", 3 => "three", 4 => "four", 5 => "five", _ => "$n" }
+}

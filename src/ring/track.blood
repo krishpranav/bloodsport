@@ -1,0 +1,80 @@
+/// A figure's moves over time: poses with the moments they are reached. Where a figure is follows
+/// from the time alone, so live races and replays show the same thing.
+namespace bloodsport
+
+/// `ms` milliseconds in nanoseconds.
+@inline
+pub fn ms(n: u64) -> u64 { n * NS_PER_MS }
+
+/// A pose reached at `at_ns`, after moving for `move_ns`.
+@derive(Copy, Eq, Show)
+pub struct Key { pub at_ns: u64, pub stance: Stance, pub pose: Pose, pub x: f64, pub is_left: bool, pub move_ns: u64 }
+
+/// Moves in the order they happen. There's always at least one.
+pub struct Track { pub keys: Vec<Key> }
+
+/// A figure at one moment.
+@derive(Copy, Eq, Show)
+pub struct Seen { pub pose: Pose, pub x: f64, pub is_left: bool, pub stance: Stance, pub is_still: bool }
+
+/// A figure at `x` from the start, looking left or right.
+pub fn Track.new(stance: Stance, x: f64, is_left: bool) -> Track {
+    Track { keys: [Key { at_ns: 0, stance, pose: stance.pose(), x, is_left, move_ns: 0 }] }
+}
+
+/// Adds a move that ends in `stance` at `x`, `at_ns` on the clock, taking `move_ns`. Moves never
+/// overlap: one booked too early starts when the last one ends.
+pub fn Track.add(mut t: Track, at_ns: u64, stance: Stance, x: f64, move_ns: u64) {
+    t.add_facing(at_ns, stance, x, move_ns, t.keys[t.keys.len() - 1].is_left)
+}
+
+/// Like [[Track.add]], turning to look left or right as the move begins.
+pub fn Track.add_facing(mut t: Track, at_ns: u64, stance: Stance, x: f64, move_ns: u64, is_left: bool) {
+    let last = t.keys[t.keys.len() - 1].at_ns
+    let end = std.num.max(at_ns, last)
+    t.keys.push(Key { at_ns: end, stance, pose: stance.pose(), x, is_left, move_ns: std.num.min(move_ns, end - last) })
+}
+
+/// When the last booked move ends.
+pub fn Track.end_ns(t: Track) -> u64 { t.keys[t.keys.len() - 1].at_ns }
+
+/// Which move is under way or done at `now_ns`.
+priv fn Track.index_at(t: Track, now_ns: u64) -> u64 {
+    let i = 0u64
+    while i + 1 < t.keys.len() && t.keys[i + 1].at_ns - t.keys[i + 1].move_ns <= now_ns { i += 1 }
+    i
+}
+
+/// The figure at `now_ns`.
+pub fn Track.at(t: Track, now_ns: u64) -> Seen {
+    let i = t.index_at(now_ns)
+    let key = t.keys[i]
+    if i == 0 || now_ns >= key.at_ns || key.move_ns == 0 {
+        return Seen { pose: key.pose, x: key.x, is_left: key.is_left, stance: key.stance, is_still: true }
+    }
+    let before = t.keys[i - 1]
+    let k = ease((now_ns - (key.at_ns - key.move_ns)).to_f64() / key.move_ns.to_f64())
+    Seen { pose: before.pose.towards(key.pose, k), x: before.x + (key.x - before.x) * k, is_left: key.is_left, stance: key.stance, is_still: false }
+}
+
+/// Drops every move not finished at `now_ns` and leaves the figure as it is then, ready for others.
+pub fn Track.cut(mut t: Track, now_ns: u64) {
+    let seen = t.at(now_ns)
+    let kept = t.index_at(now_ns)
+    // A move cut short still takes the time it had, so the cut can be booked ahead.
+    let spent = 0u64
+    if t.keys[kept].at_ns > now_ns {
+        spent = now_ns - (t.keys[kept].at_ns - t.keys[kept].move_ns)
+        kept = kept - 1
+    }
+    t.keys.truncate(kept + 1)
+    if t.keys[kept].at_ns < now_ns { t.keys.push(Key { at_ns: now_ns, stance: seen.stance, pose: seen.pose, x: seen.x, is_left: seen.is_left, move_ns: spent }) }
+}
+
+/// Forgets moves long over at `now_ns`.
+pub fn Track.forget(mut t: Track, now_ns: u64) {
+    let old = t.index_at(now_ns).saturating_sub(1)
+    if old < 32 { return }
+    let kept: Vec<Key> = [t.keys[i] for i in old..t.keys.len()]
+    t.keys = kept
+}

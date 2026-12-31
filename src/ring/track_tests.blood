@@ -1,0 +1,62 @@
+namespace bloodsport
+
+test "a figure is where its moves say, before, during and after each" {
+    let t = Track.new(.Guard, -20.0, false)
+    t.add(ms(1000), .Jab, 0.0, ms(200))
+    assert t.at(0).x == -20.0 && t.at(ms(799)).is_still
+    let middle = t.at(ms(900))
+    assert middle.x == -10.0 && !middle.is_still && middle.stance == .Jab
+    assert t.at(ms(1000)).pose == Stance.Jab.pose() && t.at(ms(5000)).x == 0.0
+}
+
+test "a move booked too early waits for the one before it" {
+    let t = Track.new(.Guard, 0.0, false)
+    t.add(ms(500), .Jab, 5.0, ms(100))
+    t.add(ms(200), .Guard, 0.0, ms(100))
+    assert t.end_ns() == ms(500)
+    assert t.at(ms(500)).x == 0.0
+}
+
+test "cutting in leaves a figure exactly where it was" {
+    let t = Track.new(.Guard, -20.0, false)
+    t.add(ms(1000), .Cross, 20.0, ms(400))
+    t.add(ms(2000), .Guard, -20.0, ms(400))
+    let before = t.at(ms(750))
+    t.cut(ms(750))
+    assert t.at(ms(750)).pose == before.pose && t.at(ms(750)).x == before.x
+    assert t.at(ms(9000)).x == before.x && t.end_ns() == ms(750)
+    t.add(ms(1000), .Down, 0.0, ms(250))
+    assert t.at(ms(1000)).stance == .Down
+}
+
+test "cutting between moves and at their ends keeps the last pose" {
+    let t = Track.new(.Guard, 0.0, false)
+    t.add(ms(100), .Jab, 4.0, ms(100))
+    t.add(ms(900), .Guard, 0.0, ms(100))
+    t.cut(ms(100))
+    assert t.at(ms(100)).stance == .Jab && t.at(ms(950)).stance == .Jab
+    t.cut(ms(500))
+    assert t.at(ms(500)).x == 4.0 && t.end_ns() == ms(500)
+}
+
+test "forgetting old moves changes nothing that is still to be seen" {
+    let t = Track.new(.Guard, 0.0, false)
+    for i: u64 in 1..200 { t.add(ms(i * 100), if i % 2 == 0 { .Guard } else { .Jab }, i.to_f64(), ms(50)) }
+    let seen = t.at(ms(15_020))
+    t.forget(ms(15_020))
+    assert t.keys.len() < 60 && t.at(ms(15_020)) == seen && t.at(ms(19_900)).x == 199.0
+}
+
+test "a figure turns round as its move begins, and stays turned" {
+    let t = Track.new(.Guard, 0.0, false)
+    t.add_facing(ms(500), .Stand, 0.0, ms(200), true)
+    t.add(ms(900), .Win, 0.0, ms(200))
+    assert !t.at(ms(299)).is_left && t.at(ms(301)).is_left && t.at(ms(5000)).is_left
+}
+
+test "a cut booked ahead keeps the figure moving until then" {
+    let t = Track.new(.Guard, 0.0, false)
+    t.add(ms(1000), .Jab, 40.0, ms(400))
+    t.cut(ms(800))
+    assert t.at(ms(600)).x == 0.0 && t.at(ms(700)).x > 5.0 && t.at(ms(700)).x < 15.0 && t.at(ms(800)).x == 20.0
+}

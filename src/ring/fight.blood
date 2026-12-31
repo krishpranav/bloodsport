@@ -1,0 +1,294 @@
+/// The director: turns what happens in the race into a fight. It looks at the race and the clock and
+/// nothing else, so a replay shows exactly the fight that was seen live.
+///
+/// Changed files are punches, a check is the big swing, a failed check is a knockdown, and the
+/// winning check is the knockout. There is no health bar, because nobody can measure one.
+namespace bloodsport
+
+/// What a fighter is up to.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    /// On its feet and working.
+    Fighting,
+    /// Its check is running: a big swing, held until the result is in.
+    Swinging { since_ns: u64 },
+    /// On the floor or the stool, waiting for you.
+    Resting,
+    /// Finished, on its feet.
+    Finished,
+    /// Knocked out by the winner, but free to finish second.
+    Beaten,
+    /// Its program ended without passing.
+    Retired,
+    Champion,
+}
+
+/// One fighter's side of the show.
+pub struct Side {
+    pub who: Boxer,
+    pub name: str,
+    pub home: f64,
+    pub track: Track,
+    pub mode: Mode = .Fighting,
+    /// The work last turned into a punch.
+    pub stat: DiffStat = DiffStat {},
+    pub verdict: Verdict = .None,
+    pub downs: u64 = 0,
+    /// Nothing may cut in on this fighter's moves before this.
+    pub free_ns: u64 = 0,
+    /// Since when a resting fighter has been printing again.
+    pub woke_ns: Option<u64> = .None,
+    /// Which stretch of time last had a feint.
+    pub feint: u64 = 0,
+}
+
+/// Something shown for a moment.
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    /// A punch landing at `x` and `y` in ring units.
+    Burst { x: f64, y: f64, size: f64 },
+    Shake { power: i64 },
+    Flash,
+    /// The referee counting over a fighter, until it gets up.
+    Count { slot: u64 },
+    Card { slot: u64 },
+    Towel { slot: u64 },
+    Confetti,
+    Knockout,
+    Down,
+    Miss,
+    Winner,
+    /// The bell before round `number`.
+    Bell { number: u64 },
+    /// Everyone is done and no check decides.
+    Time,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Cue { pub at_ns: u64, pub effect: Effect }
+
+/// A stretch of time with the house lights down, while `slot` swings.
+@derive(Copy, Eq, Show)
+pub struct Dark { pub slot: u64, pub from_ns: u64, pub to_ns: u64 }
+
+/// One line from the announcer. A line stays up for a while unless a weightier one follows.
+pub struct Call { pub at_ns: u64, pub weight: u64, pub slot: Option<u64>, pub text: str }
+
+pub struct Fight {
+    pub sides: Vec<Side>,
+    pub referee: Track,
+    pub cues: Vec<Cue>,
+    pub calls: Vec<Call>,
+    pub darks: Vec<Dark> = [],
+    pub round: u64 = 1,
+    pub champion: Option<u64> = .None,
+    /// When the winning punch starts.
+    pub won_ns: u64 = 0,
+    pub is_judged: bool = false,
+}
+
+/// Where the referee waits: at the side of the ring, or outside when more than two fight.
+pub fn Fight.referee_home(f: Fight) -> f64 { if f.sides.len() > 2 { 100.0 } else { 60.0 } }
+/// How long a swing takes before its result can land, however fast the check was.
+pub const SWING_NS: u64 = 1_400_000_000
+/// Output for this long means a resting agent is back at work, and not just redrawing its screen.
+priv const WAKE_NS: u64 = 1_200_000_000
+/// How long a line stays up when a lighter one is waiting.
+priv const CALL_NS: u64 = 1_800_000_000
+/// How long cues are kept after they happen.
+priv const KEEP_NS: u64 = 20_000_000_000
+
+/// Where each of `count` fighters stands. Pairs face each other.
+pub fn home_of(slot: u64, count: u64) -> f64 {
+    let homes: [[f64; 4]; 4] = [[0.0, 0.0, 0.0, 0.0], [-20.0, 20.0, 0.0, 0.0], [-46.0, -6.0, 38.0, 0.0], [-54.0, -16.0, 16.0, 54.0]]
+    homes[std.num.clamp(count, 1, 4) - 1][std.num.min(slot, 3)]
+}
+
+/// The fight for `labels`, everyone in guard.
+pub fn Fight.new(labels: Vec<str>) -> Fight {
+    let bodies: Vec<Body> = [Body.of_label(l) for l in labels]
+    let sides: Vec<Side> = []
+    for slot: u64 in 0..labels.len() {
+        let is_twin = bodies[slot] != .Stranger && bodies.filter({ b => b == bodies[slot] }).len() > 1
+        let home = home_of(slot, labels.len())
+        sides.push(Side {
+            who: Boxer { body: bodies[slot], corner: Corner.of_slot(slot), is_twin },
+            name: spoken_name(labels[slot]),
+            home,
+            track: Track.new(.Guard, home, slot % 2 == 1 || slot == 2 && labels.len() == 3),
+        })
+    }
+    let f = Fight { sides, referee: Track.new(.Stand, 0.0, true), cues: [], calls: [] }
+    f.referee = Track.new(.Stand, f.referee_home(), true)
+    f
+}
+
+pub fn Fight.show(mut f: Fight, at_ns: u64, effect: Effect) { f.cues.push(Cue { at_ns, effect }) }
+
+/// Weights of the announcer's lines.
+priv const LIGHT: u64 = 1
+priv const HEAVY: u64 = 2
+priv const FINAL: u64 = 3
+
+priv fn Fight.call(mut f: Fight, at_ns: u64, weight: u64, slot: Option<u64>, text: str) {
+    f.calls.push(Call { at_ns, weight, slot, text: text.clone() })
+}
+
+/// The line on the announcer's desk at `now_ns`.
+pub fn Fight.line_at(f: Fight, now_ns: u64) -> Option<Call> {
+    let best: Option<u64> = .None
+    let since = 0u64
+    for i: u64 in 0..f.calls.len() {
+        let next = f.calls[i]
+        let from = if best is .Some(b) && f.calls[b].weight > next.weight { std.num.max(next.at_ns, since + CALL_NS) } else { next.at_ns }
+        if from > now_ns { continue }
+        best = .Some(i)
+        since = from
+    }
+    let .Some(i) = best else { return .None }
+    .Some(f.calls[i].clone())
+}
+
+/// Brings the show up to date with `race` at `now_ns`. Call it after every event and every tick.
+pub fn Fight.follow(mut f: Fight, race: Race, now_ns: u64) {
+    let has_check = race.check.is_some()
+    for slot: u64 in 0..f.sides.len() {
+        let status = race.fighters[slot].status(now_ns, has_check)
+        f.watch_work(slot, race.fighters[slot].stat, now_ns)
+        f.watch_check(slot, race, now_ns)
+        f.watch_status(slot, status, race.fighters[slot], now_ns)
+    }
+    if f.champion.is_none() && race.winner() is .Some(slot) { f.crown(slot, race, now_ns) }
+    if !has_check && !f.is_judged && f.sides.all({ s => s.mode is .Finished | .Retired }) { f.judge(now_ns) }
+    f.feint(race, now_ns)
+    f.forget(now_ns)
+}
+
+/// Changed files become a punch, and edited tests a low blow.
+priv fn Fight.watch_work(mut f: Fight, slot: u64, stat: DiffStat, now_ns: u64) {
+    let before = f.sides[slot].stat.clone()
+    if stat == before { return }
+    f.sides[slot].stat = stat.clone()
+    let name = f.sides[slot].name.clone()
+    if stat.tests_changed > before.tests_changed {
+        f.low_blow(slot, now_ns)
+        f.call(now_ns, HEAVY, .Some(slot), "$name edited ${plural(stat.tests_changed, "existing test", "existing tests")}. That's a yellow card.")
+        return
+    }
+    let .Some(punch) = Punch.of(before, stat) else { return }
+    f.call(now_ns, LIGHT, .Some(slot), punch_call(name, punch, before, stat))
+    if f.sides[slot].mode is .Fighting { f.throw(slot, punch, now_ns) }
+}
+
+/// The check starting is a wind-up; its result is a knockdown or a clean hit.
+priv fn Fight.watch_check(mut f: Fight, slot: u64, race: Race, now_ns: u64) {
+    let verdict = race.fighters[slot].verdict
+    let before = f.sides[slot].verdict
+    if verdict == before { return }
+    f.sides[slot].verdict = verdict
+    let name = f.sides[slot].name.clone()
+    match verdict {
+        .Running { since_ns } => {
+            f.wind_up(slot, since_ns)
+            f.call(now_ns, HEAVY, .Some(slot), "$name takes a big swing. Running ${race.check ?? "the check"}")
+        },
+        .Failed { code } => f.fall(slot, "$name's check failed with exit code $code.", now_ns),
+        .TimedOut => f.fall(slot, "$name's check ran out of time.", now_ns),
+        .Passed => f.pass(slot, race, now_ns),
+        // The agent went back to work while its check ran, so the result doesn't count.
+        .None => { if f.sides[slot].mode is .Swinging { .. } { f.back_to_guard(slot, now_ns) } },
+    }
+}
+
+/// An agent that goes quiet sits down; one that comes back gets up.
+priv fn Fight.watch_status(mut f: Fight, slot: u64, status: Status, fighter: Fighter, now_ns: u64) {
+    let mode = f.sides[slot].mode
+    let name = f.sides[slot].name.clone()
+    match status {
+        .Working => { if mode is .Resting | .Finished | .Retired { f.wake(slot, now_ns) } },
+        .NeedsYou { .. } => {
+            f.sides[slot].woke_ns = .None
+            // A check may be about to start, so wait until this quiet spell has had its look.
+            let is_judged = !fighter.is_check_running && fighter.checked_output_ns == .Some(fighter.last_output_ns)
+            if is_judged && mode is .Fighting {
+                f.sit(slot, now_ns)
+                f.call(now_ns, HEAVY, .Some(slot), "$name has gone quiet and may need you. Press ${slot + 1}, then enter, to answer.")
+            }
+        },
+        .Done => {
+            f.sides[slot].woke_ns = .None
+            if mode is .Fighting | .Resting {
+                f.stand_down(slot, now_ns)
+                f.call(now_ns, HEAVY, .Some(slot), "$name is done: ${work_text(fighter.stat)}")
+            }
+        },
+        .Exited { code } => {
+            f.sides[slot].woke_ns = .None
+            if fighter.is_check_running || mode is .Retired | .Champion | .Beaten { return }
+            f.throw_towel(slot, now_ns)
+            f.call(now_ns, HEAVY, .Some(slot), "$name has left the ring (exit code $code)")
+        },
+        .Checking | .Passed => { f.sides[slot].woke_ns = .None },
+    }
+}
+
+/// Gets a resting fighter up once it has clearly gone back to work.
+priv fn Fight.wake(mut f: Fight, slot: u64, now_ns: u64) {
+    let since = f.sides[slot].woke_ns ?? now_ns
+    f.sides[slot].woke_ns = .Some(since)
+    if now_ns < std.num.max(since + WAKE_NS, f.sides[slot].free_ns) { return }
+    f.sides[slot].woke_ns = .None
+    let was_down = f.sides[slot].downs > 0 && f.champion.is_none()
+    f.get_up(slot, now_ns)
+    let name = f.sides[slot].name.clone()
+    if was_down {
+        f.round += 1
+        f.show(now_ns + ms(900), .Bell { number: f.round })
+        f.call(now_ns, HEAVY, .Some(slot), "$name is back up. Round ${f.round}.")
+    } else {
+        f.call(now_ns, LIGHT, .Some(slot), "$name is back at work")
+    }
+}
+
+priv fn Fight.fall(mut f: Fight, slot: u64, why: str, now_ns: u64) {
+    let is_first = f.sides.all({ s => s.downs == 0 })
+    f.sides[slot].downs += 1
+    let landed = f.knock_down(slot, now_ns)
+    let name = f.sides[slot].name.clone()
+    f.call(landed, HEAVY, .Some(slot), "$why ${down_call(name, f.sides[slot].downs, is_first)}")
+}
+
+/// A pass that isn't the winning one, or not yet.
+priv fn Fight.pass(mut f: Fight, slot: u64, race: Race, now_ns: u64) {
+    if race.winner() == .Some(slot) && f.champion.is_none() { return }
+    let name = f.sides[slot].name.clone()
+    let time = clock_text(race.fighters[slot].finish_ns ?? 0)
+    f.stand_up_proud(slot, now_ns)
+    let place = race.ranking().find_index({ s => s == slot }) ?? 0
+    let text = if f.champion.is_some() { "$name passes too, ${place_text(place)} in $time" } else { "$name passes in $time. Still waiting for another check." }
+    f.call(now_ns, HEAVY, .Some(slot), text)
+}
+
+priv fn Fight.crown(mut f: Fight, slot: u64, race: Race, now_ns: u64) {
+    f.champion = .Some(slot)
+    let landed = f.knock_out(slot, now_ns)
+    let name = f.sides[slot].name.clone()
+    let time = duration_text(race.fighters[slot].finish_ns ?? 0)
+    f.call(landed, FINAL, .Some(slot), "$name wins in $time. ${race.check ?? "The check"} passed.")
+}
+
+priv fn Fight.judge(mut f: Fight, now_ns: u64) {
+    f.is_judged = true
+    f.show(now_ns, .Time)
+    f.call(now_ns, FINAL, .None, "Everyone is done. No check was given, so you are the judge: d shows an agent's changes.")
+}
+
+/// Drops what is long over, so a long race doesn't slow the show down.
+priv fn Fight.forget(mut f: Fight, now_ns: u64) {
+    for slot: u64 in 0..f.sides.len() { f.sides[slot].track.forget(now_ns) }
+    f.referee.forget(now_ns)
+    let too_old = now_ns.saturating_sub(KEEP_NS)
+    if f.cues.len() > 64 { f.cues = f.cues.filter({ m => m.at_ns >= too_old || m.effect is .Knockout | .Confetti | .Count { .. } }) }
+    if f.darks.len() > 16 { f.darks = f.darks.filter({ d => d.to_ns >= too_old }) }
+    if f.calls.len() > 64 { f.calls = [f.calls[i].clone() for i: u64 in f.calls.len() - 32..f.calls.len()] }
+}

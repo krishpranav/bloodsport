@@ -1,0 +1,218 @@
+namespace bloodsport
+
+/// A race and its fight, driven by hand.
+pub struct Bout { pub race: Race, pub fight: Fight }
+
+/// A bout between agents called `labels`.
+pub fn bout_of(labels: Vec<str>, check: Option<str>) -> Bout {
+    let fighters: Vec<Fighter> = [Fighter.new(Agent { label: l.clone(), slug: l.clone(), program: l.clone(), args: [] }, "/tmp/$l") for l in labels]
+    Bout { race: Race { id: "r", task: "make add work", check: check.clone(), base: "base", fighters }, fight: Fight.new(labels) }
+}
+
+/// Lets the director look at the race.
+pub fn Bout.tick(mut b: Bout, now_ns: u64) { b.fight.follow(b.race, now_ns) }
+
+/// `slot` prints something every tenth of a second from `from` to `to`, in milliseconds.
+pub fn Bout.work(mut b: Bout, slot: u64, from: u64, to: u64) {
+    let t = from
+    while t <= to { b.race.fighters[slot].saw_output(100, ms(t)); b.tick(ms(t)); t += 100 }
+}
+
+/// `slot` has now changed `files` files.
+pub fn Bout.change(mut b: Bout, slot: u64, at: u64, files: u64, added: u64, tests: u64) {
+    b.race.fighters[slot].measured(DiffStat { tree: "t$at-$files", files, added, removed: 0, tests_changed: tests })
+    b.tick(ms(at))
+}
+
+/// Runs the check on `slot` from `at` for `long` milliseconds.
+pub fn Bout.check(mut b: Bout, slot: u64, at: u64, long: u64, end: CheckEnd) {
+    b.race.fighters[slot].start_job(.Check, ms(at))
+    b.race.fighters[slot].check_started(ms(at))
+    b.tick(ms(at))
+    b.race.fighters[slot].checked(DiffStat { tree: "c$at", files: 1, added: 3, removed: 0 }, end, "c$at")
+    b.tick(ms(at + long))
+}
+
+/// How `slot` stands `at` milliseconds in.
+pub fn Bout.stance(b: Bout, slot: u64, at: u64) -> Stance { b.fight.sides[slot].track.at(ms(at)).stance }
+
+/// What the announcer is saying `at` milliseconds in.
+priv fn said(f: Fight, at: u64) -> str { if f.line_at(ms(at)) is .Some(c) { c.text.clone() } else { "" } }
+
+/// Whether `effect` was ordered.
+pub fn Fight.has(f: Fight, effect: Effect) -> bool { f.cues.any({ c => c.effect == effect }) }
+
+test "changed files are a punch that reaches the rival, and both go home after" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.change(0, 5000, 3, 40, 0)
+    let punch = b.fight.sides[0].track
+    let hits = punch.keys.filter({ k => k.stance is .Jab | .Low | .Cross })
+    assert hits.len() == 3 && hits.all({ k => k.x == home_of(1, 2) - 30.0 })
+    assert b.fight.sides[1].track.keys.any({ k => k.stance is .Hurt })
+    assert punch.at(ms(9000)).x == home_of(0, 2) && punch.at(ms(9000)).stance == .Guard
+    assert said(b.fight, 5001) == "Claude opens with a flurry at once: 3 files, +40 −0"
+}
+
+test "looking twice at the same race changes nothing" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.change(0, 5000, 3, 40, 0)
+    b.check(1, 6000, 300, .Failed { code: 1 })
+    let keys = [s.track.keys.len() for s in b.fight.sides]
+    let calls = b.fight.calls.len()
+    let cues = b.fight.cues.len()
+    b.tick(ms(6300))
+    b.tick(ms(6300))
+    let after = [s.track.keys.len() for s in b.fight.sides]
+    assert keys == after && calls == b.fight.calls.len() && cues == b.fight.cues.len()
+}
+
+test "a failed check is held back until the swing has been seen, then it's a knockdown" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.check(0, 5000, 100, .Failed { code: 1 })
+    assert b.stance(0, 5600) == .Coil && b.stance(0, 6300) == .Coil
+    assert b.stance(0, 6570) == .Whiff && b.stance(1, 6920) == .Upper
+    assert b.stance(0, 7420) == .Down && b.stance(1, 9000) == .Guard
+    // The announcer doesn't give the result away early.
+    assert said(b.fight, 6300) == "Claude takes a big swing. Running npm test"
+    assert said(b.fight, 7420) == "Claude's check failed with exit code 1. Claude is down. First knockdown of the night."
+    // Nobody got up, so after the count it's the stool.
+    assert b.stance(0, 14_500) == .Sit && b.fight.sides[0].downs == 1 && b.fight.round == 1
+}
+
+test "a fighter whose agent goes back to work gets up, and a new round begins" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.check(0, 5000, 2000, .Failed { code: 1 })
+    b.work(0, 9000, 10_000)
+    assert b.fight.sides[0].mode == .Resting
+    b.work(0, 10_100, 10_400)
+    assert b.fight.sides[0].mode == .Fighting && b.fight.round == 2
+    assert b.stance(0, 11_500) == .Guard && !b.fight.has(.Count { slot: 0 })
+    assert said(b.fight, 10_400) == "Claude is back up. Round 2."
+}
+
+test "the passing check is the knockout" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.race.fighters[1].saw_output(10, ms(61_000))
+    b.check(1, 64_000, 3000, .Passed)
+    assert b.fight.champion == .Some(1) && b.fight.has(.Knockout) && b.fight.has(.Confetti) && b.fight.has(.Flash)
+    assert b.stance(1, 67_300) == .Upper && b.stance(0, 68_000) == .Down && b.stance(1, 70_000) == .Win
+    assert said(b.fight, 67_350) == "Codex wins in 1 min 1 s. npm test passed."
+    // The loser gets up and may still finish.
+    assert b.stance(0, 76_000) == .Stand
+    b.race.fighters[0].saw_output(10, ms(80_000))
+    b.check(0, 83_000, 2000, .Passed)
+    assert b.fight.champion == .Some(1) && b.fight.calls[b.fight.calls.len() - 1].text == "Claude passes too, 2nd in 01:20.0"
+}
+
+test "winning while the rival is down says winner, not knockout" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.check(0, 5000, 2000, .Failed { code: 1 })
+    b.check(1, 12_000, 2000, .Passed)
+    assert b.fight.has(.Winner) && !b.fight.has(.Knockout) && b.stance(1, 17_000) == .Win
+}
+
+test "with nobody to hit, a fighter boxes the air" {
+    let b = bout_of(["claude"], .Some("npm test"))
+    b.change(0, 5000, 1, 4, 0)
+    assert b.stance(0, 5150) == .Jab && b.fight.cues.is_empty()
+}
+
+test "an agent that goes quiet sits down and the announcer says how to answer" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.race.fighters[1].saw_output(10, ms(1000))
+    b.race.fighters[1].start_job(.Check, ms(4000))
+    b.tick(ms(4000))
+    assert b.fight.sides[1].mode == .Fighting
+    b.race.fighters[1].checked(DiffStat {}, .NoChanges, "")
+    b.tick(ms(4200))
+    assert b.fight.sides[1].mode == .Resting && b.stance(1, 4700) == .Sit
+    assert said(b.fight, 4300) == "Codex has gone quiet and may need you. Press 2, then enter, to answer."
+}
+
+test "without a check everyone stands down and you are the judge" {
+    let b = bout_of(["claude", "codex"], .None)
+    for slot: u64 in 0..2 {
+        b.race.fighters[slot].saw_output(10, ms(1000))
+        b.race.fighters[slot].start_job(.Check, ms(4000))
+        b.race.fighters[slot].checked(DiffStat { tree: "x", files: 1, added: 2, removed: 0 }, .NoCheck, "x")
+    }
+    b.tick(ms(4100))
+    assert b.fight.is_judged && b.fight.champion.is_none() && b.stance(0, 4600) == .Stand
+    assert said(b.fight, 4200).contains("you are the judge")
+}
+
+test "an agent that exits without passing throws in the towel" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.race.fighters[0].exit_code = .Some(1)
+    b.tick(ms(3000))
+    assert b.fight.sides[0].mode == .Retired && b.fight.has(.Towel { slot: 0 }) && b.stance(0, 4000) == .Sit
+}
+
+test "editing existing tests is a low blow with a yellow card" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.change(1, 5000, 2, 10, 1)
+    assert b.fight.has(.Card { slot: 1 }) && b.fight.sides[1].track.keys.any({ k => k.stance is .Low })
+    assert said(b.fight, 5000) == "Codex edited 1 existing test. That's a yellow card."
+}
+
+test "work that lands while the check still runs isn't judged" {
+    let b = bout_of(["claude", "codex"], .Some("npm test"))
+    b.race.fighters[0].start_job(.Check, ms(5000))
+    b.race.fighters[0].check_started(ms(5000))
+    b.tick(ms(5000))
+    b.race.fighters[0].saw_output(50, ms(5500))
+    b.race.fighters[0].checked(DiffStat { tree: "n", files: 1, added: 1, removed: 0 }, .Failed { code: 1 }, "n")
+    b.tick(ms(7000))
+    assert b.fight.sides[0].downs == 0 && b.fight.sides[0].mode == .Fighting && b.stance(0, 7400) == .Guard
+}
+
+test "a light line waits for a weighty one, and the last word stays" {
+    let f = Fight.new(["claude", "codex"])
+    f.calls.push(Call { at_ns: ms(1000), weight: 2, slot: .None, text: "down" })
+    f.calls.push(Call { at_ns: ms(1500), weight: 1, slot: .None, text: "jab" })
+    assert f.line_at(ms(999)).is_none() && said(f, 2000) == "down"
+    assert said(f, 2900) == "jab" && said(f, 90_000) == "jab"
+}
+
+/// One random thing happens to one fighter.
+pub fn Bout.stir(mut b: Bout, slot: u64, dice: f64, t: u64) {
+    if dice < 0.55 { b.race.fighters[slot].saw_output(100, ms(t)) }
+    if b.race.fighters[slot].is_job_running {
+        if dice > 0.8 {
+            let end: CheckEnd = if dice > 0.985 { .Passed } else if dice > 0.88 { .Failed { code: 1 } } else { .NoChanges }
+            b.race.fighters[slot].checked(DiffStat { tree: "c$t", files: 1, added: t % 90, removed: 0 }, end, "c$t")
+        }
+    } else if dice > 0.9 {
+        b.race.fighters[slot].start_job(.Check, ms(t))
+        if dice > 0.93 { b.race.fighters[slot].check_started(ms(t)) }
+    } else if dice > 0.7 {
+        b.race.fighters[slot].measured(DiffStat { tree: "m$t", files: t % 5, added: t % 130, removed: 0, tests_changed: if dice > 0.88 { 1 } else { 0 } })
+    } else if dice > 0.697 {
+        b.race.fighters[slot].exit_code = .Some(1)
+    }
+}
+
+test "in any race nobody jumps or leaves the ring" {
+    for seed: u64 in 0..100 {
+        let count = seed % 4 + 1
+        let labels: Vec<str> = ["claude", "codex", "agy", "kimi"]
+        let b = bout_of([labels[i].clone() for i in 0..count], .Some("npm test"))
+        let last: Vec<Seen> = [s.track.at(0) for s in b.fight.sides]
+        let t = 0u64
+        while t < 60_000 {
+            if t % 200 == 0 {
+                for slot in 0..count { b.stir(slot, scatter((seed * 7919 + t * 31 + slot * 101).to_i64()), t) }
+                b.tick(ms(t))
+            }
+            for slot in 0..count {
+                let seen = b.fight.sides[slot].track.at(ms(t))
+                assert std.f64.abs(seen.x) < 80.0 && seen.pose.head.y < 0.0 && seen.pose.head.y > -60.0
+                // The fastest step is well under a body's width in a fiftieth of a second.
+                let step = std.f64.abs(seen.x - last[slot].x)
+                assert step < 9.0
+                last[slot] = seen
+            }
+            t += 20
+        }
+    }
+}

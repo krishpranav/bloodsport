@@ -1,0 +1,203 @@
+/// Everything in the ring that isn't a person: impacts, trails, words, lights and paper.
+namespace bloodsport
+
+/// How long an impact shows.
+priv const BURST_NS: u64 = 320_000_000
+priv const SHAKE_NS: u64 = 220_000_000
+priv const FLASH_NS: u64 = 100_000_000
+/// How long the house lights take to go down, and to come back.
+priv const DIM_NS: u64 = 450_000_000
+priv const LIT_NS: u64 = 150_000_000
+
+/// How far `now_ns` is through `long` nanoseconds from `at`: 0 to 1, or `.None` outside them.
+priv fn through(at: u64, long: u64, now_ns: u64) -> Option<f64> {
+    if now_ns < at || now_ns >= at + long { return .None }
+    .Some((now_ns - at).to_f64() / long.to_f64())
+}
+
+/// How dark the house is, from 0 to 1.
+pub fn Fight.dark_at(f: Fight, now_ns: u64) -> f64 {
+    let deep = 0.0
+    for d in f.darks {
+        if now_ns < d.from_ns { continue }
+        let down = ease((now_ns - d.from_ns).to_f64() / DIM_NS.to_f64())
+        let up = if now_ns > d.to_ns { ease((now_ns - d.to_ns).to_f64() / LIT_NS.to_f64()) } else { 0.0 }
+        deep = std.f64.max(deep, down * (1.0 - up))
+    }
+    deep
+}
+
+/// How wild the crowd is, from 0 to 1.
+pub fn Fight.cheer_at(f: Fight, now_ns: u64) -> f64 {
+    let loud = 0.15
+    for c in f.cues {
+        let (level, long): (f64, u64) = match c.effect {
+            .Burst { size, .. } => (std.f64.min(0.25 + size * 0.05, 0.8), 1200),
+            .Down => (1.0, 3500),
+            .Knockout | .Winner => (1.4, 14_000),
+            .Bell { .. } | .Time => (0.7, 2000),
+            _ => continue,
+        }
+        if through(c.at_ns, ms(long), now_ns) is .Some(k) { loud = std.f64.max(loud, std.f64.min(level * (1.0 - k), 1.0)) }
+    }
+    loud
+}
+
+/// How far the picture is knocked aside, in pixels.
+pub fn Fight.shake_at(f: Fight, now_ns: u64) -> (i64, i64) {
+    let hard = 0.0
+    for c in f.cues {
+        if c.effect is .Shake { power } && through(c.at_ns, SHAKE_NS, now_ns) is .Some(k) { hard = std.f64.max(hard, power.to_f64() * (1.0 - k)) }
+    }
+    let t = now_ns.to_f64() / NS_PER_SEC.to_f64()
+    (nearest(wave(t * 14.3) * hard), nearest(wave(t * 11.1 + 0.25) * hard * 0.6))
+}
+
+/// How white the picture is, of `FULL`.
+priv fn Fight.flash_at(f: Fight, now_ns: u64) -> u32 {
+    for c in f.cues { if c.effect is .Flash && through(c.at_ns, FLASH_NS, now_ns) is .Some(k) { return strength(0.85 * (1.0 - k * 0.6)) } }
+    0
+}
+
+pub fn Fight.draw_flash_over(f: Fight, mut c: Canvas, now_ns: u64) {
+    let k = f.flash_at(now_ns)
+    if k == 0 { return }
+    for i: u64 in 0..c.px.len() { c.px[i] = mix(c.px[i], 0xFFFFFF, k) }
+}
+
+/// Every impact under way.
+pub fn Fight.draw_bursts(f: Fight, mut c: Canvas, s: Stage, now_ns: u64) {
+    for cue in f.cues {
+        if cue.effect is .Burst { x, y, size } && through(cue.at_ns, BURST_NS, now_ns) is .Some(k) {
+            draw_burst(mut c, s.mid + s.px(x), s.floor + s.px(y), size * s.scale, k)
+        }
+    }
+}
+
+/// An impact `k` of the way through: a white core, then lines flying out.
+priv fn draw_burst(mut c: Canvas, x: i64, y: i64, size: f64, k: f64) {
+    let lines: i64 = 14
+    if k < 0.85 {
+        for i: i64 in 0..lines {
+            let turn = i.to_f64() / lines.to_f64() + 0.03 * scatter(i + x)
+            let long = if i % 2 == 0 { 1.15 } else { 0.75 }
+            let from = size * (0.3 + k)
+            let to = size * (0.5 + k * 1.5) * long
+            if to <= from { continue }
+            let ux = wave(turn + 0.25)
+            let uy = wave(turn)
+            c.line(x + nearest(ux * from), y + nearest(uy * from), x + nearest(ux * to), y + nearest(uy * to), if i % 3 == 0 { 0xFFB347 } else { 0xFFF6D8 })
+        }
+    }
+    if k >= 0.4 { return }
+    let r = nearest(size * 0.45)
+    for dy in -r..=r { for dx in -r..=r { if is_within(dx.to_f64(), dy.to_f64(), size * 0.45) { c.put(x + dx, y + dy, 0xFFFFFF) } } }
+}
+
+/// The streak behind a moving glove.
+pub fn draw_trail(mut c: Canvas, r: Rig, hand: Spot, color: u32) {
+    let long = nearest(13.0 * r.scale)
+    let half = nearest(2.0 * r.scale)
+    let x = nearest(hand.x * r.scale)
+    let y = r.y + nearest(hand.y * r.scale)
+    for i in nearest(3.0 * r.scale)..long {
+        let at = if r.is_left { r.x - 1 - (x - i) } else { r.x + x - i }
+        for j in -half..=half { c.tint(at, y + j, color, strength(0.5 * (1.0 - i.to_f64() / long.to_f64()))) }
+    }
+}
+
+/// A word that fills the ring for a moment.
+priv struct Word { text: str, long: u64, look: Lettering, most: f64 }
+
+priv fn word_of(e: Effect) -> Option<Word> {
+    let gold = Lettering { top: 0xFFFFFF, bottom: 0xFFC9A8 }
+    match e {
+        .Knockout => .Some(Word { text: "KO!", long: 2200, look: Lettering { top: 0xFFFFFF, bottom: 0xFF5A52 }, most: 7.0 }),
+        .Winner => .Some(Word { text: "WINNER!", long: 2200, look: gold, most: 4.0 }),
+        .Down => .Some(Word { text: "DOWN!", long: 900, look: Lettering { top: 0xFFFFFF, bottom: 0xFF7A72 }, most: 4.0 }),
+        .Miss => .Some(Word { text: "MISS!", long: 700, look: Lettering { top: 0xFFFFFF, bottom: 0xFF8F70 }, most: 2.5 }),
+        .Card { .. } => .Some(Word { text: "LOW BLOW!", long: 2200, look: Lettering { top: 0xFFFFFF, bottom: 0xFFD84A }, most: 2.5 }),
+        .Time => .Some(Word { text: "TIME!", long: 2200, look: gold, most: 4.0 }),
+        .Bell { number } => .Some(Word { text: "ROUND $number", long: 1500, look: gold, most: 3.0 }),
+        _ => .None,
+    }
+}
+
+/// The newest word, over the crowd and behind the fighters.
+pub fn Fight.draw_words(f: Fight, mut c: Canvas, s: Stage, now_ns: u64) {
+    let shown: Option<(Word, f64)> = .None
+    for cue in f.cues {
+        let .Some(w) = word_of(cue.effect) else { continue }
+        if through(cue.at_ns, ms(w.long), now_ns) is .Some(k) { shown = .Some((w, k)) }
+    }
+    let .Some((w, k)) = shown else { return }
+    let most = std.num.max(nearest(w.most * s.scale), 1)
+    let scale = big_scale(w.text, s.w * 3 / 4, most)
+    if scale == 0 { return }
+    // It slams in one size bigger.
+    let size = if k * w.long.to_f64() < 90.0 && big_width(w.text, scale + 1) < s.w { scale + 1 } else { scale }
+    c.big(w.text, s.mid, std.num.max(s.px(4.0), 1), size, w.look)
+}
+
+/// The referee's count, above whoever is down.
+pub fn Fight.draw_count(f: Fight, mut c: Canvas, s: Stage, now_ns: u64) {
+    for cue in f.cues {
+        let .Count { slot } = cue.effect else { continue }
+        let .Some(k) = through(cue.at_ns, COUNT_NS * COUNT_TO, now_ns) else { continue }
+        let number = floor_of(k * COUNT_TO.to_f64()) + 1
+        let x = f.sides[slot].track.at(now_ns).x
+        c.big("$number", s.mid + s.px(x), s.floor - s.px(36.0), std.num.max(nearest(3.0 * s.scale), 1), Lettering { top: 0xFFFFFF, bottom: 0xFFC9A8 })
+    }
+}
+
+/// The yellow card in the referee's hand.
+pub fn Fight.draw_card(f: Fight, mut c: Canvas, r: Rig, pose: Pose, now_ns: u64) {
+    for cue in f.cues {
+        if !(cue.effect is .Card { .. }) || through(cue.at_ns, ms(2300), now_ns).is_none() { continue }
+        let hand = r.snap(pose.front_hand)
+        let card = Part { left: hand.x - 3.0, top: hand.y - 9.0, right: hand.x + 3.5, bottom: hand.y, ramp: ramp(0xFFF0A8, 0xFFD84A, 0xC99A1C) }
+        r.draw(mut c, card, { x, y => x >= hand.x - 3.0 && x < hand.x + 3.5 && y >= hand.y - 9.0 && y < hand.y })
+    }
+}
+
+/// Towels in the air and on the floor.
+pub fn Fight.draw_towels(f: Fight, mut c: Canvas, s: Stage, now_ns: u64) {
+    for cue in f.cues {
+        let .Towel { slot } = cue.effect else { continue }
+        if now_ns < cue.at_ns { continue }
+        let home = f.sides[slot].home
+        let side = if home < 0.0 { -1.0 } else { 1.0 }
+        let k = std.f64.min((now_ns - cue.at_ns).to_f64() / ms(800).to_f64(), 1.0)
+        let to = home - side * 15.0
+        let from = side * (s.reach() + 8.0)
+        let y = -60.0 * k * (1.0 - k) * 2.2 - 20.0 * (1.0 - k)
+        let r = s.rig(from + (to - from) * k, y, false)
+        let flap = if k < 1.0 { wave(k * 3.0) * 2.0 } else { 0.0 }
+        r.limb(mut c, Spot { x: -5.0, y: flap - 1.0 }, Spot { x: 5.0, y: -flap - 1.0 }, 1.6, 1.6, ramp(0xFFFFFF, 0xEFEAE2, 0xB9B2A6))
+    }
+}
+
+priv const PAPER: [u32; 5] = [0xFFFFFF, 0xFF7A72, 0x86BDFF, 0xFFD66B, 0x7FE08F]
+
+/// Paper falling on the winner. It thins out and stops after a while.
+pub fn Fight.draw_confetti(f: Fight, mut c: Canvas, s: Stage, now_ns: u64) {
+    for cue in f.cues {
+        if !(cue.effect is .Confetti) { continue }
+        let .Some(k) = through(cue.at_ns, ms(16_000), now_ns) else { continue }
+        let t = k * 16.0
+        let count = s.w * 6 / 10
+        for i in 0..count {
+            // Every piece falls from above, and starts again until the last fall.
+            let speed = (9.0 + scatter(i) * 12.0) * s.scale
+            let long = s.h.to_f64() / speed
+            let since = t - scatter(i * 3 + 1) * long
+            if since < 0.0 || (since / long).to_i64().to_f64() * long + long > 16.0 { continue }
+            let y = since - (since / long).to_i64().to_f64() * long
+            let x = nearest(scatter(i * 7 + 2) * s.w.to_f64() + wave(t * 0.5 + scatter(i)) * 3.0 * s.scale)
+            let row = nearest(y * speed)
+            let color = PAPER[(i % 5).to_u64()]
+            c.put(x, row, color)
+            if wave(t * 1.4 + scatter(i * 5)) > 0.0 { c.put(x + 1, row, color) }
+        }
+    }
+}
