@@ -1,0 +1,99 @@
+/// Performs a demo agent's script in its terminal, the way a coding agent's output looks.
+namespace bloodsport
+
+priv const SPIN_MS: u64 = 80
+priv const LINE_MS: u64 = 140
+priv const DIM: str = "\x1b[2m"
+priv const BOLD: str = "\x1b[1m"
+priv const PLAIN: str = "\x1b[0m"
+
+priv fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(text)? }
+priv fn wait(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+
+/// A spinner line that replaces itself, then clears.
+priv fn think(about: str, ms: u64, color: str) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    for turn: u64 in 0..ms / SPIN_MS {
+        print("\r$color${spinner(turn * 100 * NS_PER_MS)}$PLAIN $about$DIM… ${turn * SPIN_MS / 1000}s$PLAIN\x1b[K")?
+        wait(SPIN_MS)
+    }
+    print("\r\x1b[K")?
+}
+
+/// The terminal's width now; it changes when the pane is zoomed or the window resized.
+priv fn terminal_width() -> u64 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let host = terminal.Host.from_fds(0, 1)
+    let cols = terminal.Host.size(host).ws_col
+    let _ = terminal.Host.close(move host)
+    std.num.max(cols.to_u64(), 20)
+}
+
+/// `line` cut to `width` characters, with a mark where it was cut. Only for plain ASCII.
+pub fn clip_line(line: str, width: u64) -> str {
+    if line.len() <= width { return line.clone() }
+    if width == 0 { return "" }
+    "${line[0..width - 1]}…"
+}
+
+/// Prints `text` a word at a time, breaking lines between words.
+priv fn say(text: str) needs { std.sys.Stdio, std.sys.Clock, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    for line in wrap_text(text, terminal_width()) {
+        let gap = ""
+        for word in line.split(" ") {
+            print("$gap$word")?
+            gap = " "
+            wait(45)
+        }
+        print("\n")?
+    }
+    print("\n")?
+}
+
+/// One changed line. The colour fills the row first, so the text never touches the row's last cell
+/// while the terminal is about to wrap.
+priv fn show_changed(line: str, sign: str, colors: str, width: u64) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    print("  $colors\x1b[K$sign ${clip_line(line, width - 5)}$PLAIN\n")?
+    wait(LINE_MS)
+}
+
+priv fn show_edit(file: str, removed: Vec<str>, added: Vec<str>, color: str) needs { std.sys.Stdio, std.sys.Clock, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    let width = terminal_width()
+    print("$color●$PLAIN ${BOLD}Edit$PLAIN $file\n")?
+    for line in removed { show_changed(line, "-", "\x1b[48;2;64;28;32m\x1b[38;2;255;150;150m", width)? }
+    for line in added { show_changed(line, "+", "\x1b[48;2;22;52;34m\x1b[38;2;140;230;160m", width)? }
+    print("\n")?
+}
+
+priv fn perform(step: Step, color: str) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    match step {
+        .Think { about, ms } => think(about, ms, color)?,
+        .Rest { ms } => wait(ms),
+        .Say { text } => say(text)?,
+        .Act { what, result } => {
+            print("$color●$PLAIN $BOLD$what$PLAIN\n  $DIM└ $result$PLAIN\n\n")?
+            wait(350)
+        },
+        .Edit { file, content, removed, added } => {
+            std.sys.write_text(file, content)?
+            show_edit(file, removed, added, color)?
+        },
+    }
+}
+
+/// Runs the hidden `demo-agent` command: performs, then answers anything typed.
+pub fn play_demo_agent(name: str, task: str) -> u8
+needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } fails { BadInput, std.sys.IoError } {
+    let .Some(agent) = demo_agent(name) else { fail BadInput { why: "the demo's agents are jab and hook" } }
+    let color = "\x1b[38;5;${agent.color}m"
+    print("$color◆ ${BOLD}${agent.name}$PLAIN $DIM${agent.motto}$PLAIN\n\n$DIM>$PLAIN ")?
+    for line in wrap_text(printable(task), terminal_width() - 2) { print("$line\n  ")? }
+    print("\r\n")?
+    for step in agent.steps { perform(step, color)? }
+    loop {
+        print("$DIM>$PLAIN ")?
+        let line = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut line)? == 0 { return 0 }
+        for part in wrap_text("I'm scripted, so I can't chat. Press ctrl-] and then d to see what I changed.", terminal_width()) {
+            print("$DIM$part$PLAIN\n")?
+        }
+    }
+}

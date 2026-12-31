@@ -1,0 +1,141 @@
+/// `bloodsport stats`: who wins your races. The history is one local file with results only: no
+/// task text, no file names, no project names. It never leaves your computer by itself.
+namespace bloodsport
+
+/// One finished race in the history.
+@derive(std.Json, Eq, Show)
+pub struct PastRace { pub format: u64, pub id: str, pub has_check: bool, pub winner: Option<str>, pub fighters: Vec<PastFighter> }
+
+@derive(std.Json, Eq, Show)
+pub struct PastFighter { pub agent: str, pub result: str, pub finish_ms: Option<u64>, pub files: u64, pub added: u64, pub removed: u64, pub tests_changed: u64 }
+
+/// How one agent has done over all races that had a check.
+@derive(std.Json, Eq, Show)
+pub struct AgentStats { pub agent: str, pub races: u64, pub wins: u64, pub passes: u64, pub median_ms: Option<u64>, pub tests_edited: u64 }
+
+/// The history file, in the usual place for a program's data.
+priv fn history_path() -> str needs { std.sys.Env } fails { BadInput } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && dir.starts_with("/") { return "$dir/bloodsport/races.jsonl" }
+    let .Some(home) = std.sys.home_dir() else { fail BadInput { why: "couldn't find your home folder" } }
+    "$home/.local/share/bloodsport/races.jsonl"
+}
+
+pub fn past_of(r: RaceRecord) -> PastRace {
+    let fighters: Vec<PastFighter> = []
+    for f in r.fighters {
+        fighters.push(PastFighter {
+            agent: f.agent.clone(), result: f.result.clone(), finish_ms: f.finish_ms, files: f.files,
+            added: f.added, removed: f.removed, tests_changed: f.tests_changed,
+        })
+    }
+    PastRace { format: RECORD_FORMAT, id: r.id.clone(), has_check: r.check.is_some(), winner: r.winner.clone(), fighters }
+}
+
+/// Adds a finished race to the history.
+pub fn add_history(r: RaceRecord) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = history_path() catch { BadInput { .. } => fail std.sys.IoError { kind: .NotFound, path: "your home folder" } }
+    std.sys.Fs.make_dir_all(path[0..path.rfind("/") ?? 0])?
+    let fd = std.sys.Fs.open(path, .Append)?
+    let written = try std.sys.Fs.write_all(fd, std.bytes.of_str("${std.json.encode(past_of(r))}\n"))
+    std.sys.Fs.close(move fd)?
+    if written is .Err(e) { fail e }
+}
+
+/// Reads the history, skipping lines that make no sense.
+pub fn read_history(text: str) -> Vec<PastRace> {
+    let races: Vec<PastRace> = []
+    for line in text.split("\n") {
+        if (try std.json.decode<PastRace>(line)) is .Ok(race) && race.format == RECORD_FORMAT { races.push(race) }
+    }
+    races
+}
+
+/// The agent a label stands for: `codex-2` was only the second `codex` in its race.
+priv fn base_agent(label: str) -> str {
+    let dash = label.rfind("-") ?? return label.clone()
+    if dash + 2 == label.len() && is_digit(std.bytes.of_str(label)[dash + 1]) { label[0..dash].clone() } else { label.clone() }
+}
+
+priv fn median(move times: Vec<u64>) -> Option<u64> {
+    if times.len() == 0 { return .None }
+    times.sort()
+    .Some(times[(times.len() - 1) / 2])
+}
+
+/// Totals per agent over races with a check, most wins first.
+pub fn tally(races: Vec<PastRace>) -> Vec<AgentStats> {
+    let names: Vec<str> = []
+    for r in races {
+        for f in r.fighters {
+            let name = base_agent(f.agent)
+            if r.has_check && !names.contains(name) { names.push(name) }
+        }
+    }
+    let table: Vec<AgentStats> = []
+    for name in names {
+        let s = AgentStats { agent: name.clone(), races: 0, wins: 0, passes: 0, median_ms: .None, tests_edited: 0 }
+        let times: Vec<u64> = []
+        for r in races {
+            if !r.has_check { continue }
+            for f in r.fighters {
+                if base_agent(f.agent) != name { continue }
+                s.races += 1
+                if r.winner == .Some(f.agent.clone()) { s.wins += 1 }
+                if f.tests_changed > 0 { s.tests_edited += 1 }
+                if f.result == "passed" {
+                    s.passes += 1
+                    if f.finish_ms is .Some(ms) { times.push(ms) }
+                }
+            }
+        }
+        s.median_ms = median(move times)
+        table.push(s)
+    }
+    table.sort_by({ a, b => if a.wins != b.wins { b.wins.cmp(a.wins) } else { a.agent.cmp(b.agent) } })
+    table
+}
+
+/// The table to print.
+pub fn stats_text(table: Vec<AgentStats>) -> str {
+    let width = 5u64
+    for s in table { width = std.num.max(width, s.agent.len()) }
+    let lines: Vec<str> = ["", "  ${pad("agent", width)}  ${pad("wins", 12)}  ${pad("passed", 12)}  ${pad("median time", 12)}  edited tests"]
+    for s in table {
+        let time = match s.median_ms { .Some(ms) => duration_text(ms * NS_PER_MS), .None => "–" }
+        lines.push("  ${pad(s.agent, width)}  ${pad("${s.wins} of ${s.races}", 12)}  ${pad("${s.passes} of ${s.races}", 12)}  ${pad(time, 12)}  ${s.tests_edited} of ${s.races}")
+    }
+    lines.push("")
+    lines.push("")
+    std.text.join(lines, "\n")
+}
+
+/// Whether `agent` is one Bloodsport knows, with or without a model.
+priv fn is_known_agent(agent: str) -> bool {
+    let id = agent.split(":")[0].clone()
+    for known in KNOWN_AGENTS {
+        if known == id { return true }
+    }
+    false
+}
+
+/// The numbers as the public leaderboard takes them. Agents you named yourself are left out, since
+/// a name could say something about your work.
+pub fn stats_json(table: Vec<AgentStats>) -> str {
+    let shared: Vec<AgentStats> = [s.clone() for s in table if is_known_agent(s.agent)]
+    std.json.encode(shared)
+}
+
+/// Runs the `stats` command and returns its exit code.
+pub fn stats_command(is_json: bool) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { BadInput, std.sys.IoError } {
+    let path = history_path()?
+    let text = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path) catch { std.Malformed { .. } => fail BadInput { why: "$path is damaged" }, _ => ? } } else { "" }
+    let table = tally(read_history(text))
+    if is_json {
+        std.sys.Stdio.write_out("${stats_json(table)}\n")?
+    } else if table.len() == 0 {
+        std.sys.Stdio.write_out("  No races with a check yet. Run one like this:\n  bloodsport \"fix the login bug\" --check \"npm test\"\n")?
+    } else {
+        std.sys.Stdio.write_out(stats_text(table))?
+    }
+    0
+}

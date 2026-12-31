@@ -92,8 +92,8 @@ pub fn write_record(root: str, record: RaceRecord) needs { std.sys.Fs } fails { 
 
 /// Reads the record of race `id`, or `.None` when it's missing or unreadable.
 pub fn read_record(root: str, id: str) -> Option<RaceRecord> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text("${race_dir(root, id)}/race.json") catch { _ => return .None }
-    let record = std.json.decode<RaceRecord>(text) catch { _ => return .None }
+    let text = std.sys.Fs.read_text("${race_dir(root, id)}/race.json") catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    let record = std.json.decode<RaceRecord>(text) catch { std.json.Bad { .. } => return .None }
     if record.format == RECORD_FORMAT { .Some(record) } else { .None }
 }
 

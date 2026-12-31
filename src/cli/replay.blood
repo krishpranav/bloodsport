@@ -5,7 +5,7 @@ namespace bloodsport
 priv fn pick_race(root: str, id: Option<str>) -> RaceRecord needs { std.sys.Fs } fails { BadInput, std.sys.IoError } {
     if id is .Some(name) {
         if !is_race_id(name) { fail BadInput { why: "'$name' isn't a race; races are named like 20261231-143055" } }
-        return read_record(root, name) ?? fail BadInput { why: "there's no race $name here" }
+        return read_record(root, name) ?? fail BadInput { why: "there's no race $name here, or its record is damaged" }
     }
     let ids = list_races(root)?
     let i = ids.len()
@@ -17,11 +17,14 @@ priv fn pick_race(root: str, id: Option<str>) -> RaceRecord needs { std.sys.Fs }
 }
 
 /// What the user should know about a finished replay.
-pub fn replay_text(r: Replay, path: str) -> str {
+pub fn replay_text(r: Replay, path: str, unread: Vec<str>) -> str {
     let lines: Vec<str> = ["", "  $path", "  ${plural(r.length_ms / 1000, "second", "seconds")}, ${count_text(r.page.len() / 1000)} KB, works offline"]
     if r.hidden.len() > 0 {
         let parts = [h.0.text(h.1) for h in r.hidden]
         lines.push("  Hidden: ${std.text.join(parts, ", ")}.")
+    }
+    if unread.len() > 0 {
+        lines.push("  Couldn't read ${std.text.join(unread, ", ")}, so secrets from there may show.")
     }
     lines.push("")
     lines.push("  Watch it through before you share it. Bloodsport hides secrets it recognises, and it can miss some.")
@@ -40,9 +43,10 @@ needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process }
         std.sys.IoError { .. } => fail BadInput { why: "race ${record.id} has no recording" },
     }
     if out is .Some(path) && std.sys.Fs.exists(path)? { fail BadInput { why: "$path already exists; pick another name" } }
-    let replay = build_replay(record, data, move known_secrets(repo.root))?
+    let (known, unread) = known_secrets(repo.root)?
+    let replay = build_replay(record, data, move known)?
     let path = match out { .Some(p) => p.clone(), .None => "$dir/replay.html" }
     std.sys.write_text(path, replay.page)?
-    std.sys.Stdio.write_out(replay_text(replay, path))?
+    std.sys.Stdio.write_out(replay_text(replay, path, unread))?
     0
 }

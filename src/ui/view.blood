@@ -148,14 +148,14 @@ priv fn place_text(place: u64) -> str {
     match place { 0 => "1st", 1 => "2nd", 2 => "3rd", _ => "4th" }
 }
 
-/// The check's verdict in words, plus a warning when existing tests were edited.
+/// The check's verdict in words (the column is headed `check`), plus a warning when existing tests were edited.
 priv fn draw_note(mut g: terminal.Grid, x: u64, y: u64, width: u64, f: Fighter, now_ns: u64) {
     let (text, color) = match f.verdict {
         .None => ("", INK),
         .Running { since_ns } => ("checking ${minutes_text(now_ns.saturating_sub(since_ns))}", INK_MUTED),
-        .Passed => ("✓ check passed", PASS),
-        .Failed { code } => ("✗ check failed ($code)", FAIL),
-        .TimedOut => ("✗ check timed out", FAIL),
+        .Passed => ("✓ passed", PASS),
+        .Failed { code } => ("✗ failed ($code)", FAIL),
+        .TimedOut => ("✗ timed out", FAIL),
     }
     let at = put_text(mut g, x, y, width, text, ink(color, GROUND))
     if f.stat.tests_changed == 0 { return }

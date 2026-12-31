@@ -28,16 +28,15 @@ pub fn new_race_id(root: str) -> str needs { std.sys.Clock, std.sys.Fs } {
     id
 }
 
-/// Creates one worktree per agent and returns the race, ready to start.
+/// Creates one worktree per agent and returns the race, ready to start. The race is written down
+/// first, so `bloodsport clean` can tidy up even if this stops halfway.
 pub fn prepare_race(repo: Repo, id: str, task: str, check: Option<str>, agents: Vec<Agent>) -> Race
 needs { std.sys.Process, std.sys.Fs } fails { GitError, std.sys.IoError } {
     let dir = make_race_dir(repo, id)?
     let race = Race { id: id.clone(), root: repo.root.clone(), task: task.clone(), check: check.clone(), base: repo.head.clone(), fighters: [] }
-    for a in agents {
-        let path = "$dir/${a.slug}"
-        add_worktree(repo, path, repo.head)?
-        race.fighters.push(Fighter.new(a, path))
-    }
+    for a in agents { race.fighters.push(Fighter.new(a, "$dir/${a.slug}")) }
+    write_record(repo.root, record_of(race, [], .None, false))?
+    for f in race.fighters { add_worktree(repo, f.path, repo.head)? }
     race
 }
 

@@ -69,7 +69,7 @@ test "the whole screen at 120x24 matches cell for cell" {
         |
               agent                status          time      changes                 check|
         ▌ –   claude               ● needs you     02:09.0   +42 −7  3 files|
-        ▌ –   codex                ● needs you     02:09.0   +1.2k −318  12 files    ✗ check failed (1)  edited 2 tests|
+        ▌ –   codex                ● needs you     02:09.0   +1.2k −318  12 files    ✗ failed (1)  edited 2 tests|
           enter  type   tab  next   z  zoom   d  diff   k  keep   ↑↓  scroll   q  quit|
         """
     assert screen_text(draw_at(120, 24, race, View {}, 134_300 * NS_PER_MS)) == "$want\n"

@@ -1,0 +1,57 @@
+namespace bloodsport
+
+priv fn past(winner: Option<str>, has_check: bool, fighters: [(str, str, u64)]) -> PastRace {
+    let list: Vec<PastFighter> = []
+    for f in fighters {
+        list.push(PastFighter {
+            agent: f.0.clone(), result: f.1.clone(), finish_ms: if f.1 == "passed" { .Some(f.2) } else { .None },
+            files: 1, added: 1, removed: 0, tests_changed: if f.1 == "failed" { 1 } else { 0 },
+        })
+    }
+    PastRace { format: RECORD_FORMAT, id: "r", has_check, winner: winner.clone(), fighters: list }
+}
+
+test "wins, passes and typical times add up per agent" {
+    let races: Vec<PastRace> = [
+        past(.Some("claude"), true, [("claude", "passed", 60_000), ("codex", "passed", 90_000)]),
+        past(.Some("codex"), true, [("claude", "failed", 0), ("codex", "passed", 50_000)]),
+        past(.Some("claude"), true, [("claude", "passed", 80_000), ("codex", "no changes", 0)]),
+        past(.None, false, [("claude", "unchecked", 0), ("gemini", "unchecked", 0)]),
+    ]
+    let table = tally(races)
+    assert table.len() == 2
+    assert table[0] == AgentStats { agent: "claude", races: 3, wins: 2, passes: 2, median_ms: .Some(60_000), tests_edited: 1 }
+    assert table[1] == AgentStats { agent: "codex", races: 3, wins: 1, passes: 2, median_ms: .Some(50_000), tests_edited: 0 }
+    let text = stats_text(table)
+    assert text.contains("2 of 3")
+    assert text.contains("1 min 0 s")
+}
+
+test "the second of two equal agents counts for the same one, and shared numbers leave out custom names" {
+    let table = tally([past(.Some("codex-2"), true, [("codex", "passed", 9_000), ("codex-2", "passed", 5_000), ("secret-project", "passed", 6_000), ("claude:opus", "passed", 7_000)])])
+    let assert .Some(at) = table.find_index({ s => s.agent == "codex" })
+    assert table[at].wins == 1
+    assert table[at].races == 2
+    let shared = stats_json(table)
+    assert shared.contains("claude:opus")
+    assert !shared.contains("secret-project")
+}
+
+test "history is added to, survives damage, and never holds the task" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let map = std.sys.EnvMap.empty().set("XDG_DATA_HOME", tmp.path())?
+        provide { std.sys.Env.Fixed(move map) } {
+            let record = sample_record()
+            record.task = "rename the merger codename"
+            add_history(record)?
+            add_history(record)?
+        }
+        let text = std.sys.Fs.read_text("${tmp.path()}/bloodsport/races.jsonl")?
+        assert !text.contains("merger")
+        assert read_history(text).len() == 2
+        assert read_history("$text{\"half\": ").len() == 2
+        assert read_history("").len() == 0
+    }
+}

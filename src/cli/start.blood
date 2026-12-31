@@ -72,51 +72,70 @@ pub fn summary(end: RaceEnd, saved: Vec<Option<str>>, problems: Vec<str>) -> str
         lines.push("  No winner.")
     }
     if end.kept is .Some(slot) {
-        lines.push("  ${race.fighters[slot].agent.label}'s changes are in your folder, staged but not committed. Read them with: git diff --staged")
+        lines.push("  ${race.fighters[slot].agent.label}'s changes are in ${race.root}, staged but not committed. Read them there with: git diff --staged")
     }
     lines.push("")
+    let width = 0u64
+    for f in race.fighters { width = std.num.max(width, f.agent.label.len()) }
     for slot: u64 in 0..race.fighters.len() {
         let f = race.fighters[slot]
+        let name = pad(f.agent.label, width)
         let changes = "${plural(f.stat.files, "file", "files")}, +${count_text(f.stat.added)} −${count_text(f.stat.removed)}"
         match saved[slot] {
-            .Some(_) => lines.push("  ${f.agent.label}  $changes  git show ${result_ref(race.id, f.agent.slug)}"),
-            .None => lines.push("  ${f.agent.label}  no changes"),
+            .Some(_) => lines.push("  $name  $changes  git show ${result_ref(race.id, f.agent.slug)}"),
+            .None => lines.push("  $name  no changes"),
         }
     }
     for p in problems { lines.push("  $p") }
+    if !end.is_recorded { lines.push("  The recording stops before the race does, so its replay will too. The disk may be full.") }
     lines.push("")
-    lines.push("  Watch it again or share it:  bloodsport replay")
-    lines.push("  Delete the race's folders:   bloodsport clean")
     lines.push("")
     std.text.join(lines, "\n")
 }
 
-/// Runs the whole `race` command and returns its exit code.
-pub fn race_command(p: Plan, is_sure: bool) -> u8
-needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup }
-fails { BadInput, GitError, std.sys.IoError } {
+/// Fails unless the terminal can show a race.
+pub fn check_terminal() needs { std.sys.Stdio } fails { BadInput } {
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
         fail BadInput { why: "a race needs a terminal; run it directly in one, not through a pipe" }
     }
-    let repo = Repo.open(std.sys.cwd()?)?
-    if !is_sure {
-        std.sys.Stdio.write_out(briefing(p, repo))?
-        if !confirm("Start the race?")? { return 1 }
-    }
+}
+
+/// Runs `p` in `repo` from first worktree to saved results, and returns the final record.
+pub fn hold_race(repo: Repo, p: Plan) -> RaceRecord
+needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup }
+fails { BadInput, GitError, std.sys.IoError } {
     let id = new_race_id(repo.root)
     let dir = make_race_dir(repo, id)?
     // Held until the race is over, so `bloodsport clean` in another window leaves it alone.
     let lock = std.sys.Fs.lock_path("$dir/lock")?
     defer std.sys.Fs.Lock.release(move lock)
     let race = prepare_race(repo, id, p.task, p.check, p.agents)?
-    write_record(repo.root, record_of(race, [], .None, false))?
     if p.setup is .Some(command) {
         std.sys.Stdio.write_out("  Running setup in ${plural(race.fighters.len(), "worktree", "worktrees")}...\n")?
         run_setup(race, command)?
     }
     let end = run_race(move race, "$dir/recording")?
     let (saved, problems) = save_all(mut end.race)
-    write_record(repo.root, record_of(end.race, saved, end.kept, true))?
+    let record = record_of(end.race, saved, end.kept, true)
+    write_record(repo.root, record)?
     std.sys.Stdio.write_out(summary(end, saved, problems))?
+    record
+}
+
+/// Runs the whole `race` command and returns its exit code.
+pub fn race_command(p: Plan, is_sure: bool) -> u8
+needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup }
+fails { BadInput, GitError, std.sys.IoError } {
+    check_terminal()?
+    let repo = Repo.open(std.sys.cwd()?)?
+    if !is_sure {
+        std.sys.Stdio.write_out(briefing(p, repo))?
+        if !confirm("Start the race?")? { return 1 }
+    }
+    let record = hold_race(repo, p)?
+    if (try add_history(record)) is .Err(e) {
+        std.sys.Stdio.eprintln("bloodsport: this race isn't in your stats, because ${e.path} couldn't be written: ${e.kind}")
+    }
+    std.sys.Stdio.write_out("  Watch it again or share it:  bloodsport replay\n  Delete the race's folders:   bloodsport clean\n\n")?
     0
 }

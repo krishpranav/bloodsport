@@ -1,0 +1,25 @@
+/// How long one frame takes. Run with `blood bench`.
+namespace bloodsport
+
+/// Draws a 200x50 race where both agents printed a full screen of coloured text just before.
+pub fn bench_busy_frame(mut b: std.perf.Bencher) -> u64 {
+    let race = Race { id: "r", root: "/x", task: "make it fast", check: .Some("true"), base: "b", fighters: [] }
+    for name in ["claude", "codex"] {
+        race.fighters.push(Fighter.new(Agent { label: name.clone(), slug: name.clone(), program: name.clone(), args: [] }, "/x"))
+    }
+    let a = Arena.new(move race, 200, 50)
+    let screen = terminal.Screen.from_caps(terminal.caps_for("xterm-256color", "truecolor", .None, .None), .Dark, 200, 50)
+    let sent = 0u64
+    let turn = 0u64
+    while b.step() {
+        turn += 1
+        for slot: u64 in 0..2 {
+            let bytes = std.bytes.Bytes.new()
+            for row: u64 in 0..44 { bytes.push_str("\x1b[3${(row + turn) % 8}mline ${row + turn} of plain output from an agent, long enough to fill its pane from side to side\r\n") }
+            a.on_event(.Output { slot, bytes }, turn * FRAME_NS)
+        }
+        a.draw(mut screen.grid, turn * FRAME_NS)
+        sent += screen.present(turn)
+    }
+    sent
+}

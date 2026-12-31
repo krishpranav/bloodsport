@@ -215,8 +215,8 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
     }
 }
 
-/// A race that ended, and whose work the user kept.
-pub struct RaceEnd { pub race: Race, pub kept: Option<u64> }
+/// A race that ended, whose work the user kept, and whether its recording holds all of it.
+pub struct RaceEnd { pub race: Race, pub kept: Option<u64>, pub is_recorded: bool }
 
 /// Runs the race on the user's terminal until it's stopped or someone's work is kept.
 ///
@@ -227,7 +227,7 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.Pty
     let host = terminal.Host.open()
     if !host.is_tty() {
         let _ = terminal.Host.close(move host)
-        rec.finish()
+        let _ = rec.finish()
         fail BadInput { why: "the race needs a terminal; run bloodsport directly in one, not through a pipe" }
     }
     let size = host.size()
@@ -235,7 +235,7 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.Pty
     let ptys = start_agents(arena) catch {
         BadInput { why } => {
             let _ = terminal.Host.close(move host)
-            rec.finish()
+            let _ = rec.finish()
             fail BadInput { why }
         },
     }
@@ -244,9 +244,9 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.Pty
     run_workers(mut arena, mut ptys, move host, wake, lines, mut rec)
     Vec.drain_with(move ptys) { move p => { let _ = p.kill_and_close() } }
     lines.release()
-    rec.finish()
+    let is_recorded = rec.finish()
     terminal.WakeChannel.close(move wake)
-    RaceEnd { kept: arena.kept, race: arena.race }
+    RaceEnd { kept: arena.kept, race: arena.race, is_recorded }
 }
 
 /// Starts the workers, runs the loop, then stops them. Closes the terminal before waiting for

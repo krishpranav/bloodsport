@@ -1,0 +1,56 @@
+namespace bloodsport
+
+/// Runs the demo's check after `agent` has made its first `edits` edits.
+priv fn check_after(name: str, edits: u64) -> CheckEnd needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { BadInput, GitError, std.sys.IoError, std.os.Errno } {
+    let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let repo = make_demo_repo(tmp.path())?
+    let .Some(agent) = demo_agent(name) else { fail BadInput { why: name.clone() } }
+    let done = 0u64
+    for step in agent.steps {
+        if step is .Edit { file, content, .. } && done < edits {
+            std.sys.write_text("${repo.root}/$file", content)?
+            done += 1
+        }
+    }
+    run_check(repo.root, DEMO_CHECK, "${tmp.path()}/log", 20 * NS_PER_SEC, { => false })?
+}
+
+test "the demo's check is real: it fails and passes just when the script says" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        assert check_after("jab", 0)? == .Failed { code: 3 }
+        assert check_after("jab", 1)? == .Failed { code: 2 }
+        assert check_after("jab", 2)? == .Passed
+        assert check_after("hook", 1)? == .Passed
+    }
+}
+
+test "the changes the demo shows are the changes it makes" {
+    for name in ["jab", "hook"] {
+        let assert .Some(agent) = demo_agent(name)
+        let before = demo_files()[0].1.clone()
+        for step in agent.steps {
+            if step is .Edit { content, removed, added, .. } {
+                for line in removed { assert before.contains(line) && !content.contains("$line\n") }
+                for line in added { assert content.contains("$line\n") }
+                before = content.clone()
+            }
+        }
+    }
+    assert demo_agent("nobody").is_none()
+}
+
+test "the demo's changed lines fit the terminal, and are plain enough to cut anywhere" {
+    assert clip_line("abcdef", 6) == "abcdef"
+    assert clip_line("abcdef", 4) == "abc…"
+    assert clip_line("abc", 0) == ""
+    for name in ["jab", "hook"] {
+        let assert .Some(agent) = demo_agent(name)
+        for step in agent.steps {
+            if step is .Edit { removed, added, .. } {
+                for line in removed { for b in std.bytes.of_str(line) { assert b < 128 } }
+                for line in added { for b in std.bytes.of_str(line) { assert b < 128 } }
+            }
+        }
+    }
+}

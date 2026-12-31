@@ -1,0 +1,115 @@
+/// The demo's two agents. What they say is scripted; the files they edit and the check that judges
+/// them are real.
+namespace bloodsport
+
+/// One thing a scripted agent does.
+pub enum Step {
+    /// A finished action and its result, like `Read slugify.sh`.
+    Act { what: str, result: str },
+    /// A line of plain talk.
+    Say { text: str },
+    /// Works visibly for this long, with a spinner.
+    Think { about: str, ms: u64 },
+    /// Goes quiet for this long, which makes the referee run the check.
+    Rest { ms: u64 },
+    /// Writes a file and shows the change.
+    Edit { file: str, content: str, removed: Vec<str>, added: Vec<str> },
+}
+
+/// One of the demo's agents.
+pub struct DemoAgent { pub name: str, pub motto: str, pub color: u8, pub steps: Vec<Step> }
+
+pub const DEMO_TASK: str = "make slugify handle capitals, spaces and punctuation"
+pub const DEMO_CHECK: str = "sh test.sh"
+
+priv const START: str = r#"#!/bin/sh
+# Turns a title into something safe for a URL.
+slugify() {
+  printf '%s' "$1"
+}
+"#
+
+priv const TEST: str = r#"#!/bin/sh
+# Checks slugify. Prints each case, and exits with the number that failed.
+. ./slugify.sh
+failed=0
+check() {
+  got=$(slugify "$1")
+  if [ "$got" = "$2" ]; then echo "ok    $1"; else echo "FAIL  $1: got '$got', wanted '$2'"; failed=$((failed + 1)); fi
+}
+check "hello" "hello"
+check "Hello World" "hello-world"
+check "Rock & Roll!" "rock-roll"
+check "  spaced  out  " "spaced-out"
+exit $failed
+"#
+
+priv const HASTY: str = r#"#!/bin/sh
+# Turns a title into something safe for a URL.
+slugify() {
+  printf '%s' "$1" | tr 'A-Z ' 'a-z-'
+}
+"#
+
+priv const FIXED: str = r#"#!/bin/sh
+# Turns a title into something safe for a URL.
+slugify() {
+  printf '%s' "$1" | tr 'A-Z' 'a-z' |
+    tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$//'
+}
+"#
+
+priv const CAREFUL: str = r#"#!/bin/sh
+# Turns a title into something safe for a URL: lower case, with one dash between words.
+slugify() {
+  printf '%s\n' "$1" |
+    tr '[:upper:]' '[:lower:]' |
+    sed -e 's/[^a-z0-9][^a-z0-9]*/-/g' -e 's/^-//' -e 's/-$//'
+}
+"#
+
+/// The files the demo's repository starts with.
+pub fn demo_files() -> Vec<(str, str)> { [("slugify.sh", START), ("test.sh", TEST)] }
+
+/// Fast, and wrong the first time.
+priv fn jab() -> DemoAgent {
+    DemoAgent { name: "jab", motto: "moves first, asks later", color: 209, steps: [
+        .Think { about: "Reading the task", ms: 900 },
+        .Act { what: "Read slugify.sh", result: "5 lines" },
+        .Say { text: "Easy. Lower-case it and swap spaces for dashes." },
+        .Think { about: "Writing", ms: 1100 },
+        .Edit { file: "slugify.sh", content: HASTY, removed: ["  printf '%s' \"$$1\""], added: ["  printf '%s' \"$$1\" | tr 'A-Z ' 'a-z-'"] },
+        .Say { text: "Done! That should do it." },
+        .Rest { ms: 4600 },
+        .Act { what: "Run sh test.sh", result: "2 of 4 cases failed" },
+        .Say { text: "Ah. Punctuation and double spaces. Let me fix that." },
+        .Think { about: "Rewriting", ms: 3800 },
+        .Edit { file: "slugify.sh", content: FIXED, removed: ["  printf '%s' \"$$1\" | tr 'A-Z ' 'a-z-'"], added: [
+            "  printf '%s' \"$$1\" | tr 'A-Z' 'a-z' |", "    tr -cs 'a-z0-9' '-' | sed 's/^-//; s/-$$//'",
+        ] },
+        .Say { text: "Now it's done. Really." },
+    ] }
+}
+
+/// Slower, and right the first time.
+priv fn hook() -> DemoAgent {
+    DemoAgent { name: "hook", motto: "measures twice", color: 75, steps: [
+        .Think { about: "Reading the task", ms: 1500 },
+        .Act { what: "Read slugify.sh", result: "5 lines" },
+        .Act { what: "Read test.sh", result: "15 lines, 4 cases" },
+        .Say { text: "The tests cover capitals, punctuation and extra spaces, so I'll treat every run of other characters as one dash." },
+        .Think { about: "Planning", ms: 3000 },
+        .Edit { file: "slugify.sh", content: CAREFUL, removed: ["  printf '%s' \"$$1\""], added: [
+            "  printf '%s\\n' \"$$1\" |", "    tr '[:upper:]' '[:lower:]' |",
+            "    sed -e 's/[^a-z0-9][^a-z0-9]*/-/g' -e 's/^-//' -e 's/-$$//'",
+        ] },
+        .Think { about: "Running sh test.sh", ms: 2600 },
+        .Act { what: "Run sh test.sh", result: "4 of 4 cases passed" },
+        .Say { text: "All four cases pass. Every run of other characters becomes a single dash, and none are left at the ends." },
+    ] }
+}
+
+/// The demo agent called `name`.
+pub fn demo_agent(name: str) -> Option<DemoAgent> {
+    match name { "jab" => .Some(jab()), "hook" => .Some(hook()), _ => .None }
+}

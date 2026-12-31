@@ -29,7 +29,8 @@ priv fn recorded(dir: str, entries: Vec<Entry>, seat: Seat) -> Vec<u8> needs { s
             .Seated { seat } => rec.seated(seat, e.at_ns),
         }
     }
-    rec.finish()
+    let is_whole = rec.finish()
+    assert is_whole
     std.sys.Fs.read("$dir/recording")?
 }
 
@@ -179,7 +180,7 @@ test "planted secrets never reach the page, whole or in pieces" {
             for i: u64 in 4..whole.len() - 8 { assert !replay.page.contains(whole[i..i + 8]) }
         }
         assert replay.hidden.len() >= 4
-        assert replay_text(replay, "x.html").contains("access token")
+        assert replay_text(replay, "x.html", []).contains("access token")
     }
 }
 
@@ -209,5 +210,37 @@ test "text from a race can't break out of the page" {
         assert !page.contains("<script>alert")
         assert !page.contains("<img")
         assert page.split("</script>").len() == 3
+    }
+}
+
+test "secrets are learned from the environment and .env files, and unreadable ones are named" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path().clone()
+        std.sys.write_text("$dir/.env", "DB_PASSWORD=from-the-env-file-7\n")?
+        std.sys.Fs.make_dir_all("$dir/.env.venv")?
+        assert run_check(dir, "ln -s nowhere .env.local", "$dir/log", 20 * NS_PER_SEC, { => false })? == .Passed
+        provide { std.sys.Env.Fixed(move std.sys.EnvMap.empty().set("SOME_TOKEN", "from-the-shell-42")?) } {
+            let (known, unread) = known_secrets(dir)?
+            assert unread == [".env.local"]
+            assert mask_text("a from-the-env-file-7 b from-the-shell-42", known) == "a ${"•".repeat(19)} b ${"•".repeat(17)}"
+            let r = Replay { page: "", length_ms: 0, hidden: [] }
+            assert replay_text(r, "x.html", unread).contains("Couldn't read .env.local")
+            assert !replay_text(r, "x.html", []).contains("Couldn't read")
+        }
+    }
+}
+
+test "a recording that hit its size limit says it isn't whole" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let rec = Recorder.create("${tmp.path()}/recording")?
+        rec.size = MAX_RECORDING
+        rec.exited(0, 0, NS_PER_SEC)
+        let is_whole = rec.finish()
+        assert !is_whole
+        assert read_recording(std.sys.Fs.read("${tmp.path()}/recording")?, 2)?.len() == 0
     }
 }

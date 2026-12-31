@@ -37,6 +37,9 @@ resize() {
   fail "never filled $1x$2"
 }
 
+# Keeps this fake race out of the real stats.
+export XDG_DATA_HOME=$work/data
+
 mkdir "$repo"
 cd "$repo"
 git init -q -b main
@@ -46,14 +49,14 @@ printf 'function add(a, b) {\n  // TODO\n}\n\nmodule.exports = { add }\n' > calc
 git add -A
 git commit -qm start
 
-mux new-session -d -s race -x 140 -y 36 -c "$repo" "$SHELL"
+mux new-session -d -s race -x 140 -y 36 -c "$repo" /bin/sh
 mux send-keys -t race "clear; '$bin' 'make add work' --agents 'fast=$agents/fast.sh,slow=$agents/slow.sh' --check 'grep -q \"a + b\" calc.js'" Enter
 expect "Start the race? [Y/n]" 50
 mux send-keys -t race Enter
 expect "BLOODSPORT  make add work" 50
 expect "Fast agent" 30
 expect "thinking step 2" 30
-expect "✗ check failed (1)" 80
+expect "✗ failed (1)" 80
 expect "FAST WINS" 100
 expect "1st fast" 10
 
@@ -72,7 +75,7 @@ if [ -n "${E2E_SHOT:-}" ]; then mux capture-pane -t race -N -e -p > "$E2E_SHOT";
 mux send-keys -t race k
 expect "Keep fast's code?" 20
 mux send-keys -t race y
-expect "fast's changes are in your folder" 50
+expect "fast's changes are in " 50
 expect "fast won in" 10
 
 [ "$(git diff --cached --name-only | tr '\n' ' ')" = "README.md calc.js " ] || fail "kept files aren't staged"
@@ -84,6 +87,12 @@ git show "$(git for-each-ref --format='%(refname)' refs/bloodsport | grep fast)"
 pass "the work is saved in git"
 if pgrep -f "$agents" > /dev/null; then fail "agents are still running"; fi
 pass "no agent left running"
+
+"$bin" stats > "$work/stats.txt"
+grep -q "fast   1 of 1" "$work/stats.txt" || fail "the win isn't in the stats"
+if grep -q "make add work" "$work/data/bloodsport/races.jsonl"; then fail "the stats hold the task"; fi
+[ "$("$bin" stats --json)" = "[]" ] || fail "shared stats include custom agents"
+pass "the win counts in the stats"
 
 "$bin" replay --out "$work/replay.html" > "$work/replay.txt"
 grep -q "Watch it through before you share it" "$work/replay.txt" || fail "replay didn't warn"

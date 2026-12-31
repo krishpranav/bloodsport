@@ -1,0 +1,88 @@
+# Push a tag like v0.1.0 to publish that version. Every package is tested before anything is public.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: macos-15, platform: macos-arm64 }
+          - { os: ubuntu-24.04, platform: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check that the tag and the package agree
+        run: grep -q "version: \"${GITHUB_REF_NAME#v}\"" package.blood
+      - name: Install tmux and clang
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install --quiet tmux
+            echo "BLOOD_CC=/usr/bin/clang" >> "$GITHUB_ENV"
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq tmux clang lld
+          fi
+      - run: scripts/install-blood.sh
+      - run: blood test
+      - run: scripts/package.sh ${{ matrix.platform }}
+      - name: Check that the tag and the program agree
+        run: test "$(build/bloodsport --version)" = "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.platform }}
+          path: build/bloodsport-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+
+  # The packages must work on computers that never had Blood, including older ones.
+  try:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { os: macos-14, platform: macos-arm64 }
+          - { os: ubuntu-22.04, platform: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, platform: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      LC_ALL: ${{ startsWith(matrix.os, 'macos') && 'en_US.UTF-8' || 'C.UTF-8' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ matrix.platform }}
+      - run: command -v tmux || { [ "$RUNNER_OS" = macOS ] && brew install --quiet tmux; } || { sudo apt-get update -qq && sudo apt-get install -y -qq tmux; }
+      - run: scripts/test-install.sh bloodsport-${{ matrix.platform }}.tar.gz
+      - run: tar -xzf bloodsport-${{ matrix.platform }}.tar.gz bloodsport && scripts/e2e-demo.sh ./bloodsport
+
+  publish:
+    needs: try
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          merge-multiple: true
+      - run: sha256sum bloodsport-*.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: bloodsport-*.tar.gz
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Bloodsport ${GITHUB_REF_NAME#v}" bloodsport-*.tar.gz SHA256SUMS.txt

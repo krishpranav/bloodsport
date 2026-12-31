@@ -1,0 +1,56 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, platform: macos-arm64 }
+          - { os: ubuntu-24.04, platform: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install tmux and clang
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install --quiet tmux
+            echo "BLOOD_CC=/usr/bin/clang" >> "$GITHUB_ENV"
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq tmux clang lld
+          fi
+      - name: Install Blood
+        run: scripts/install-blood.sh
+      - run: blood check
+      - run: blood test
+      - run: scripts/package.sh ${{ matrix.platform }}
+      - name: Race in a real terminal
+        env:
+          LC_ALL: ${{ runner.os == 'macOS' && 'en_US.UTF-8' || 'C.UTF-8' }}
+        run: |
+          scripts/e2e.sh build/bloodsport > e2e.log 2>&1 & race=$!
+          scripts/e2e-demo.sh build/bloodsport > demo.log 2>&1 & demo=$!
+          failed=0
+          wait $race || failed=1
+          wait $demo || failed=1
+          cat e2e.log demo.log
+          exit $failed
+      - name: Install from the package
+        run: scripts/test-install.sh build/bloodsport-${{ matrix.platform }}.tar.gz

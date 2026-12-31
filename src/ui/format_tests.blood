@@ -33,3 +33,9 @@ test "durations read naturally at every size" {
     assert duration_text(60 * NS_PER_SEC) == "1 min 0 s"
     assert duration_text(3_780 * NS_PER_SEC) == "1 h 3 min"
 }
+
+test "padding counts cells, not bytes, and never cuts" {
+    assert pad("ab", 4) == "ab  "
+    assert pad("日本", 5) == "日本 "
+    assert pad("abcdef", 3) == "abcdef"
+}

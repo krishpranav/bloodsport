@@ -1,0 +1,49 @@
+/// `bloodsport demo`: a whole race in a throwaway repository, with scripted agents.
+namespace bloodsport
+
+/// This program's own path, for starting the demo's agents.
+priv fn own_path() -> str needs { std.sys.Env, std.sys.Fs } fails { BadInput } {
+    let started_as = match std.sys.Env.arg0_bytes() { .Some(b) => std.text.from_utf8_lossy(b.view_of()), .None => "" }
+    let found: Option<str> = if started_as.contains("/") { .Some(started_as) } else { std.sys.which(started_as, .BinaryOnly) }
+    let .Some(path) = found else { fail BadInput { why: "couldn't find the bloodsport program to start the demo's agents" } }
+    std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => fail BadInput { why: "couldn't read $path" } }
+}
+
+/// Makes the demo's repository in a new temporary folder.
+pub fn make_demo_repo(dir: str) -> Repo needs { std.sys.Fs, std.sys.Process } fails { BadInput, GitError, std.sys.IoError } {
+    for file in demo_files() { std.sys.write_text("$dir/${file.0}", file.1)? }
+    let _ = run_git(dir, [], ["init", "--quiet"])?
+    let _ = run_git(dir, [], ["add", "--all"])?
+    let _ = run_git(dir, [], [
+        "-c", "user.name=Bloodsport", "-c", "user.email=bloodsport@localhost", "-c", "commit.gpgsign=false",
+        "commit", "--quiet", "--no-verify", "-m", "A slugify that doesn't work yet",
+    ])?
+    Repo.open(dir)?
+}
+
+/// The demo's race, with `program` playing both agents.
+pub fn demo_plan(program: str) -> Plan {
+    let agents: Vec<Agent> = []
+    for name in ["jab", "hook"] {
+        agents.push(Agent { label: name.clone(), slug: name.clone(), program: program.clone(), args: ["demo-agent", name.clone(), DEMO_TASK] })
+    }
+    Plan { task: DEMO_TASK, check: .Some(DEMO_CHECK), setup: .None, agents }
+}
+
+/// Runs the `demo` command and returns its exit code.
+pub fn demo_command() -> u8
+needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup }
+fails { BadInput, GitError, std.sys.IoError } {
+    check_terminal()?
+    let program = own_path()?
+    let dir = std.os.temp_dir(std.sys.temp_dir(), "bloodsport-demo") catch {
+        std.os.Errno { .. } => fail BadInput { why: "couldn't make a temporary folder for the demo" },
+    }
+    let repo = make_demo_repo(dir)?
+    let record = hold_race(repo, demo_plan(program))?
+    let folder = race_dir(repo.root, record.id)
+    let replay = build_replay(record, std.sys.Fs.read("$folder/recording")?, move Known.none())?
+    std.sys.write_text("$folder/replay.html", replay.page)?
+    std.sys.Stdio.write_out("  That was a scripted demo: no agent ran and no tokens were spent.\n  It all happened in: $dir\n  Watch the replay in a browser: $folder/replay.html\n\n  Now race real ones in your own project:\n  bloodsport \"what to do\" --check \"your test command\"\n\n")?
+    0
+}

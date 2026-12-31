@@ -20,6 +20,13 @@ pub enum Cli {
         @cli.Command(positional: true, value_name: "TASK", help: "What the agents should do, in quotes")
         task: Option<str>,
     },
+    @cli.Command(help: "Watch two scripted agents race: no accounts, no tokens, nothing of yours touched")
+    Demo,
+    @cli.Command(help: "Show who wins your races, and how fast")
+    Stats {
+        @cli.Command(help: "Print the numbers as JSON, as the public leaderboard takes them")
+        json: bool,
+    },
     @cli.Command(help: "Write a race as one web page to watch and share")
     Replay {
         @cli.Command(short: "o", value_name: "FILE", last_wins: true, help: "Where to write it (default: the race's own folder)")
@@ -31,6 +38,13 @@ pub enum Cli {
     Clean {
         @cli.Command(short: "y", help: "Delete without asking")
         yes: bool,
+    },
+    @cli.Command(hidden: true, help: "Play one of the demo's agents")
+    DemoAgent {
+        @cli.Command(positional: true, value_name: "NAME", help: "jab or hook")
+        name: str,
+        @cli.Command(positional: true, value_name: "TASK", help: "What the race asked for")
+        task: str,
     },
 }
 

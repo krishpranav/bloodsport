@@ -110,10 +110,13 @@ pub fn Recorder.flush(mut r: Recorder, is_final: bool) -> bool needs { std.sys.F
     ok
 }
 
-pub fn Recorder.finish(move r: Recorder) needs { std.sys.Fs } {
-    let _ = r.flush(true)
-    let Recorder { fd, .. } = move r
-    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => () }
+/// Writes the rest and closes the file. Returns whether it holds the whole race: a full disk or the
+/// size limit cuts a recording short.
+pub fn Recorder.finish(move r: Recorder) -> bool needs { std.sys.Fs } {
+    let is_written = r.flush(true)
+    let Recorder { fd, is_stopped, .. } = move r
+    let is_closed = (try std.sys.Fs.close(move fd)).is_ok()
+    is_written && is_closed && !is_stopped
 }
 
 priv fn seat_of(text: str) -> Option<Seat> {
@@ -138,12 +141,12 @@ priv fn moment_of(kind: str, slot: u64, payload: [u8]) -> Option<Moment> {
             .Some(.Happened { ev: .Output { slot, bytes } })
         },
         "measured" => {
-            let stat = std.json.decode<DiffStat>(text) catch { _ => return .None }
+            let stat = std.json.decode<DiffStat>(text) catch { std.json.Bad { .. } => return .None }
             .Some(.Happened { ev: .Measured { slot, stat } })
         },
         "check" => .Some(.Happened { ev: .CheckStarted { slot } }),
         "checked" => {
-            let c = std.json.decode<CheckedText>(text) catch { _ => return .None }
+            let c = std.json.decode<CheckedText>(text) catch { std.json.Bad { .. } => return .None }
             .Some(.Happened { ev: .Checked { slot, stat: c.stat, end: c.end, left: c.left } })
         },
         "broke" => .Some(.Happened { ev: .JobBroke { slot, why: text } }),
