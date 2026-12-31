@@ -1,0 +1,121 @@
+/// The `bloodsport "task"` command: checks everything, asks once, runs the race, sums it up.
+namespace bloodsport
+
+/// What the user asked for, checked and ready to start.
+pub struct Plan {
+    pub task: str,
+    pub check: Option<str>,
+    pub setup: Option<str>,
+    pub agents: Vec<Agent>,
+}
+
+/// Turns command-line values into a plan, with every problem reported before anything starts.
+pub fn plan_race(task: Option<str>, spec: Option<str>, check: Option<str>, setup: Option<str>) -> Plan
+needs { std.sys.Env, std.sys.Fs } fails { BadInput } {
+    let .Some(raw) = task else {
+        fail BadInput { why: "say what the agents should do, like: bloodsport \"fix the login bug\" --check \"npm test\"" }
+    }
+    let clean = check_task(raw)?
+    let names = match spec { .Some(s) => s.clone(), .None => default_agents()? }
+    let agents = parse_agents(names, clean)?
+    check_installed(agents)?
+    Plan { task: clean, check: not_blank(check), setup: not_blank(setup), agents }
+}
+
+/// `text` without surrounding space, or `.None` when nothing is left.
+priv fn not_blank(text: Option<str>) -> Option<str> {
+    let .Some(t) = text else { return .None }
+    let clean = t.trim()
+    if clean.is_empty() { .None } else { .Some(clean) }
+}
+
+/// What the user should know before agents start spending tokens.
+pub fn briefing(p: Plan, repo: Repo) -> str {
+    let names = [a.label.clone() for a in p.agents]
+    let lines: Vec<str> = ["", "  ${std.text.join(names, "  vs  ")}", "", "  task   ${p.task}"]
+    match p.check {
+        .Some(c) => lines.push("  check  $c"),
+        .None => lines.push("  check  none, so you pick the winner (add --check \"npm test\" to have one decided)"),
+    }
+    if p.setup is .Some(s) { lines.push("  setup  $s") }
+    lines.push("")
+    lines.push("  ${plural(p.agents.len(), "agent", "agents")} will work at the same time, each using your account and its tokens.")
+    lines.push("  Each gets its own copy of the code. That isn't a sandbox: they can still reach the rest of your computer.")
+    if repo.is_dirty { lines.push("  Your uncommitted changes aren't included; agents start from your last commit.") }
+    lines.push("")
+    lines.push("")
+    std.text.join(lines, "\n")
+}
+
+/// Whether `reply` to a yes-by-default question means yes. Anything unclear means no.
+pub fn is_yes(reply: str) -> bool {
+    let word = reply.trim().lower()
+    word.is_empty() || word == "y" || word == "yes"
+}
+
+/// Asks before starting. End of input counts as no.
+pub fn confirm(question: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("  $question [Y/n] ")?
+    let line = std.bytes.Bytes.new()
+    if std.sys.Stdio.read_in(mut line)? == 0 { return false }
+    is_yes(std.text.from_utf8_lossy(line.view_of()))
+}
+
+/// The lines left in the terminal once the race is over.
+pub fn summary(end: RaceEnd, saved: Vec<Option<str>>, problems: Vec<str>) -> str {
+    let race = end.race
+    let lines: Vec<str> = [""]
+    if race.winner() is .Some(slot) {
+        let f = race.fighters[slot]
+        lines.push("  ${f.agent.label} won in ${clock_text(f.finish_ns ?? 0)}.")
+    } else {
+        lines.push("  No winner.")
+    }
+    if end.kept is .Some(slot) {
+        lines.push("  ${race.fighters[slot].agent.label}'s changes are in your folder, staged but not committed. Read them with: git diff --staged")
+    }
+    lines.push("")
+    for slot: u64 in 0..race.fighters.len() {
+        let f = race.fighters[slot]
+        let changes = "${plural(f.stat.files, "file", "files")}, +${count_text(f.stat.added)} −${count_text(f.stat.removed)}"
+        match saved[slot] {
+            .Some(_) => lines.push("  ${f.agent.label}  $changes  git show ${result_ref(race.id, f.agent.slug)}"),
+            .None => lines.push("  ${f.agent.label}  no changes"),
+        }
+    }
+    for p in problems { lines.push("  $p") }
+    lines.push("")
+    lines.push("  Delete the race's folders with: bloodsport clean")
+    lines.push("")
+    std.text.join(lines, "\n")
+}
+
+/// Runs the whole `race` command and returns its exit code.
+pub fn race_command(p: Plan, is_sure: bool) -> u8
+needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup }
+fails { BadInput, GitError, std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        fail BadInput { why: "a race needs a terminal; run it directly in one, not through a pipe" }
+    }
+    let repo = Repo.open(std.sys.cwd()?)?
+    if !is_sure {
+        std.sys.Stdio.write_out(briefing(p, repo))?
+        if !confirm("Start the race?")? { return 1 }
+    }
+    let id = new_race_id(repo.root)
+    let dir = make_race_dir(repo, id)?
+    // Held until the race is over, so `bloodsport clean` in another window leaves it alone.
+    let lock = std.sys.Fs.lock_path("$dir/lock")?
+    defer std.sys.Fs.Lock.release(move lock)
+    let race = prepare_race(repo, id, p.task, p.check, p.agents)?
+    write_record(repo.root, record_of(race, [], .None, false))?
+    if p.setup is .Some(command) {
+        std.sys.Stdio.write_out("  Running setup in ${plural(race.fighters.len(), "worktree", "worktrees")}...\n")?
+        run_setup(race, command)?
+    }
+    let end = run_race(move race)?
+    let (saved, problems) = save_all(mut end.race)
+    write_record(repo.root, record_of(end.race, saved, end.kept, true))?
+    std.sys.Stdio.write_out(summary(end, saved, problems))?
+    0
+}

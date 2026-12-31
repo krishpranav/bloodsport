@@ -1,0 +1,55 @@
+namespace bloodsport
+
+test "a patch becomes files, hunks and numbered lines" {
+    let lines = parse_patch("""
+        diff --git a/src/app.ts b/src/app.ts
+        index 111..222 100644
+        --- a/src/app.ts
+        +++ b/src/app.ts
+        @@ -10,3 +10,4 @@ function login() {
+         same
+        -old
+        +new
+        +extra
+         tail
+        diff --git a/logo.png b/logo.png
+        new file mode 100644
+        Binary files /dev/null and b/logo.png differ
+        """)
+    let kinds = [l.kind for l in lines]
+    let want: Vec<DiffKind> = [.File, .Hunk, .Same, .Removed, .Added, .Added, .Same, .File, .Note, .Note]
+    assert kinds == want
+    assert lines[0].text == "src/app.ts"
+    assert lines[1].text == "function login() {"
+    assert lines[3] == DiffLine { kind: .Removed, text: "old", old_no: 11 }
+    assert lines[5] == DiffLine { kind: .Added, text: "extra", new_no: 12 }
+    assert lines[6] == DiffLine { kind: .Same, text: "tail", old_no: 12, new_no: 13 }
+    assert lines[7].text == "logo.png"
+}
+
+test "content that looks like diff markers stays content" {
+    let lines = parse_patch("diff --git a/x b/x\n@@ -1,2 +1,2 @@\n--- a/fake\n+++ b/fake\n same\ndiff --git a/y b/y\n")
+    let want: Vec<DiffKind> = [.File, .Hunk, .Removed, .Added, .Same, .File]
+    assert [l.kind for l in lines] == want
+    assert lines[2].text == "-- a/fake"
+}
+
+test "a missing newline at the end of a file doesn't add a line" {
+    let lines = parse_patch("diff --git a/x b/x\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n")
+    let want: Vec<DiffKind> = [.File, .Hunk, .Removed, .Added]
+    assert [l.kind for l in lines] == want
+}
+
+test "file content can't send commands to the terminal" {
+    assert printable("a\tb\x1b[31mred\x07\r") == "a    b·[31mred·"
+    assert printable("héllo 日本") == "héllo 日本"
+    assert printable("\u{9b}31m") == "·31m"
+}
+
+test "an enormous diff is cut with a note" {
+    let patch = "diff --git a/x b/x\n@@ -0,0 +1,60000 @@\n"
+    for _ in 0u64..60_000 { patch.push("+x\n") }
+    let lines = parse_patch(patch)
+    assert lines.len() == MAX_DIFF_LINES + 1
+    assert lines[MAX_DIFF_LINES].kind == .Note
+}

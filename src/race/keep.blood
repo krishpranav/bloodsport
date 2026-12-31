@@ -1,0 +1,59 @@
+/// Getting an agent's work out of its worktree: saved in git, or put into your working folder.
+namespace bloodsport
+
+/// Where saved results live. They're ordinary commits, kept from garbage collection by these refs.
+pub const RESULT_REFS: str = "refs/bloodsport"
+
+/// The git ref holding `slug`'s work from race `id`.
+pub fn result_ref(id: str, slug: str) -> str { "$RESULT_REFS/$id/$slug" }
+
+/// Options that make a diff the same whatever the user's git settings say.
+priv fn plain_diff_args(base: str, tree: str) -> Vec<str> {
+    ["-r", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", base.clone(), tree.clone()]
+}
+
+/// The change from `base` to `tree` as text for reading.
+pub fn diff_text(root: str, base: str, tree: str) -> str needs { std.sys.Process } fails { GitError } {
+    let args: Vec<str> = ["-c", "core.quotePath=false", "diff-tree", "-M"]
+    for a in plain_diff_args(base, tree) { args.push(a.clone()) }
+    run_git(root, [], args)?
+}
+
+/// Commits `tree` on top of `base` under its own ref and returns the commit id.
+pub fn save_result(root: str, base: str, tree: str, id: str, slug: str, message: str) -> str
+needs { std.sys.Process } fails { GitError } {
+    // A fixed identity: the work is the agent's, and the user may not have one set up.
+    let who = [
+        "GIT_AUTHOR_NAME=Bloodsport", "GIT_AUTHOR_EMAIL=bloodsport@localhost",
+        "GIT_COMMITTER_NAME=Bloodsport", "GIT_COMMITTER_EMAIL=bloodsport@localhost",
+    ]
+    let commit = run_git(root, who, ["commit-tree", "--no-gpg-sign", tree.clone(), "-p", base.clone(), "-m", message.clone()])?.trim()
+    let _ = run_git(root, [], ["update-ref", result_ref(id, slug), commit.clone()])?
+    commit
+}
+
+/// Puts the change from `base` to `tree` into the working folder at `root`, staged.
+///
+/// It's all or nothing: git first checks that every file fits, including against changes the user
+/// made since the race began, and touches nothing when one doesn't. `patch` is a scratch file.
+pub fn apply_tree(root: str, base: str, tree: str, patch: str) needs { std.sys.Process } fails { GitError } {
+    let args: Vec<str> = ["diff-tree", "--binary", "--full-index", "--output=$patch"]
+    for a in plain_diff_args(base, tree) { args.push(a.clone()) }
+    let _ = run_git(root, [], args)?
+    // Without this, a file that was merely rewritten with the same content looks changed. It exits
+    // with an error when files really did change, and the check below says so better.
+    if (try run_git(root, [], ["update-index", "-q", "--refresh"])) is .Err(_) { }
+    let _ = run_git(root, [], ["apply", "--index", "--check", "--whitespace=nowarn", patch.clone()])?
+    let _ = run_git(root, [], ["apply", "--index", "--whitespace=nowarn", patch.clone()])?
+}
+
+/// Deletes the worktree at `path` and git's record of it.
+pub fn remove_worktree(root: str, path: str) needs { std.sys.Process } fails { GitError } {
+    let _ = run_git(root, [], ["worktree", "remove", "--force", path.clone()])?
+}
+
+/// The first line of a git error, without the `error: ` in front.
+pub fn GitError.brief(e: GitError) -> str {
+    let line = e.detail.split("\n")[0].clone()
+    if line.starts_with("error: ") { line["error: ".len()..line.len()].clone() } else { line }
+}

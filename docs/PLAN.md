@@ -39,34 +39,34 @@ bloodsport "fix the login bug" --agents claude,codex --check "npm test"
 
 ### 1. Live race
 
-- [ ] Command line: task, `--agents`, `--check`, helpful errors
-- [ ] Agent registry: Claude Code, Codex, Gemini, OpenCode, or any command
-- [ ] One worktree per agent, created from the current commit
-- [ ] Agents running in real terminals, drawn side by side
-- [ ] Header with the task and a race clock
-- [ ] Focus, typing into an agent, scrollback, mouse, resize
-- [ ] Clean shutdown that always restores your terminal
+- [x] Command line: task, `--agents`, `--check`, helpful errors
+- [x] Agent registry: Claude Code, Codex, Gemini, OpenCode, or any command
+- [x] One worktree per agent, created from the current commit
+- [x] Agents running in real terminals, drawn side by side
+- [x] Header with the task and a race clock
+- [x] Focus, typing into an agent, scrollback, mouse, resize
+- [x] Clean shutdown that always restores your terminal
 
 **Done when** two scripted agents race on screen, every layout test passes from
 40x12 to 300x100, and quitting leaves no process behind.
 
 ### 2. Pick a winner
 
-- [ ] Referee: working, quiet, needs you, checking, passed, failed, exited
-- [ ] Runs `--check` when an agent goes quiet after changing files
-- [ ] Scoreboard: place, time, check result, lines and files changed
-- [ ] Flags agents that are stuck or waiting for your answer
-- [ ] Winner banner
+- [x] Referee: working, quiet, needs you, checking, passed, failed, exited
+- [x] Runs `--check` when an agent goes quiet after changing files
+- [x] Scoreboard: place, time, check result, lines and files changed
+- [x] Flags agents that are stuck or waiting for your answer
+- [x] Winner banner
 
 **Done when** the first agent to pass the check is named winner, and the time
 counts the agent's work rather than the check's.
 
 ### 3. Keep the winner
 
-- [ ] Diff viewer for each agent, inside the app
-- [ ] Keep: applies the winner's changes to your working tree, all or nothing
-- [ ] Every agent's result is saved to a git ref before any cleanup
-- [ ] `bloodsport clean` lists old races, then asks before removing them
+- [x] Diff viewer for each agent, inside the app
+- [x] Keep: applies the winner's changes to your working tree, all or nothing
+- [x] Every agent's result is saved to a git ref before any cleanup
+- [x] `bloodsport clean` lists old races, then asks before removing them
 
 **Done when** a conflicting change is refused without touching a file, and a
 removed worktree can still be recovered.

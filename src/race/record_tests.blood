@@ -1,0 +1,33 @@
+namespace bloodsport
+
+test "a race's record survives a round trip, quotes and all" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = seed_repo(tmp.path())?
+        let race = prepare_race(repo, "20261231-010203", "say \"hi\"\nthen \\ stop", .None, parse_agents("claude,codex", "t")?)?
+        std.sys.write_text("${race.fighters[1].path}/new.txt", "x\n")?
+        let (saved, problems) = save_all(mut race)
+        assert problems.len() == 0
+        assert saved[0].is_none()
+        assert saved[1].is_some()
+        let record = record_of(race, saved, .Some(1), true)
+        write_record(repo.root, record)?
+        assert read_record(repo.root, race.id) == .Some(record.clone())
+        assert record.kept == .Some("codex")
+        assert record.fighters[0].result == "no changes"
+        assert record.fighters[1].result == "unchecked"
+        assert record.fighters[1].files == 1
+    }
+}
+
+test "a missing or damaged record reads as none" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert read_record(tmp.path(), "20261231-010203").is_none()
+        std.sys.Fs.make_dir_all(race_dir(tmp.path(), "20261231-010203"))?
+        std.sys.write_text("${race_dir(tmp.path(), "20261231-010203")}/race.json", "{\"format\": 1, \"id\"")?
+        assert read_record(tmp.path(), "20261231-010203").is_none()
+    }
+}

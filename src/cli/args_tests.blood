@@ -2,7 +2,7 @@ namespace bloodsport
 
 test "a race reads its task and options in any order" {
     let parsed = parse_cli(["--check", "npm test", "fix the bug", "-a", "claude,codex", "-y"])?
-    let Cli.Race { agents, check, setup, yes, task } = parsed
+    let assert Cli.Race { agents, check, setup, yes, task } = parsed
     assert task == .Some("fix the bug")
     assert agents == .Some("claude,codex")
     assert check == .Some("npm test")

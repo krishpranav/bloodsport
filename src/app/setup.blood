@@ -32,7 +32,7 @@ pub fn new_race_id(root: str) -> str needs { std.sys.Clock, std.sys.Fs } {
 pub fn prepare_race(repo: Repo, id: str, task: str, check: Option<str>, agents: Vec<Agent>) -> Race
 needs { std.sys.Process, std.sys.Fs } fails { GitError, std.sys.IoError } {
     let dir = make_race_dir(repo, id)?
-    let race = Race { id: id.clone(), task: task.clone(), check: check.clone(), base: repo.head.clone(), fighters: [] }
+    let race = Race { id: id.clone(), root: repo.root.clone(), task: task.clone(), check: check.clone(), base: repo.head.clone(), fighters: [] }
     for a in agents {
         let path = "$dir/${a.slug}"
         add_worktree(repo, path, repo.head)?

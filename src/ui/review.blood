@@ -1,0 +1,140 @@
+/// The full-screen diff viewer.
+namespace bloodsport
+
+/// One agent's diff and where the reader is in it.
+pub struct Review {
+    pub slot: u64,
+    /// The tree the lines came from, so a newer one can be noticed.
+    pub tree: str = "",
+    pub lines: Vec<DiffLine>,
+    pub top: u64 = 0,
+    pub left: u64 = 0,
+}
+
+/// Width of the line-number column, with the change mark.
+priv const NUMBER_WIDTH: u64 = 8
+
+/// The part of the screen a diff takes: everything between the header and the footer.
+pub fn review_area(cols: u64, rows: u64) -> ui.tokens.Area { terminal.rect(0, 1, cols, rows - 2) }
+
+/// Rows of diff visible on a screen of `rows` rows.
+pub fn review_rows(rows: u64) -> u64 { rows.saturating_sub(3) }
+
+/// Scrolls by `delta` rows (positive is down), stopping at both ends.
+pub fn Review.move_by(mut r: Review, delta: i64, visible: u64) {
+    let last = r.lines.len().saturating_sub(visible)
+    let want = r.top.to_i64() + delta
+    r.top = if want < 0 { 0 } else { std.num.min(want.to_u64(), last) }
+}
+
+/// Moves sideways by `cols`, never left of the first column.
+pub fn Review.shift(mut r: Review, cols: i64) {
+    let want = r.left.to_i64() + cols
+    r.left = if want < 0 { 0 } else { std.num.min(want.to_u64(), 400) }
+}
+
+/// Jumps to the start of the next file, or of this file and then the previous one.
+pub fn Review.jump_file(mut r: Review, is_forward: bool, visible: u64) {
+    let target = r.top
+    for i: u64 in 0..r.lines.len() {
+        if !(r.lines[i].kind is .File) { continue }
+        if is_forward && i > r.top { target = i; break }
+        if !is_forward && i < r.top { target = i }
+    }
+    let delta = target.to_i64() - r.top.to_i64()
+    r.move_by(delta, visible)
+}
+
+/// The path of the file at the top of the screen, and its place among all files, from 1.
+pub fn Review.current_file(r: Review) -> (str, u64, u64) {
+    let name = ""
+    let place = 0u64
+    let total = 0u64
+    for i: u64 in 0..r.lines.len() {
+        if !(r.lines[i].kind is .File) { continue }
+        total += 1
+        if i <= r.top || total == 1 {
+            name = r.lines[i].text.clone()
+            place = total
+        }
+    }
+    (name, place, total)
+}
+
+/// `n` right-aligned in five columns, or blanks for 0.
+priv fn line_number(n: u64) -> str {
+    if n == 0 { return "     " }
+    let digits = "$n"
+    let out = ""
+    for _ in digits.len()..5 { out.push(" ") }
+    out.push(digits)
+    out
+}
+
+priv fn draw_file_row(mut g: terminal.Grid, y: u64, width: u64, path: str) {
+    terminal.clear_rect(mut g, terminal.rect(0, y, width, 1), ink(INK, RAISED))
+    let _ = put_text(mut g, 2, y, width - 3, path, ink_bold(INK, RAISED))
+}
+
+/// Draws one code line: number, mark and text on a background tinted by the kind of change.
+priv fn draw_code_row(mut g: terminal.Grid, y: u64, width: u64, l: DiffLine, left: u64) {
+    let (mark, color, bg) = match l.kind {
+        .Added => ("+", PASS, blend(SURFACE, PASS, 12)),
+        .Removed => ("−", FAIL, blend(SURFACE, FAIL, 14)),
+        _ => (" ", INK_MUTED, SURFACE),
+    }
+    terminal.clear_rect(mut g, terminal.rect(0, y, width, 1), ink(INK, bg))
+    let number = if l.kind is .Removed { l.old_no } else { l.new_no }
+    let _ = terminal.put_str(mut g, 0, y, line_number(number), ink(if l.kind is .Same { INK_FAINT } else { color }, bg))
+    let _ = terminal.put_str(mut g, 6, y, mark, ink_bold(color, bg))
+    let text = skip_cells(l.text, left)
+    let _ = put_text(mut g, NUMBER_WIDTH, y, width - NUMBER_WIDTH, text, ink(if l.kind is .Same { INK_MUTED } else { INK }, bg))
+}
+
+priv fn draw_review_row(mut g: terminal.Grid, y: u64, width: u64, l: DiffLine, left: u64) {
+    match l.kind {
+        .File => draw_file_row(mut g, y, width, l.text),
+        .Hunk => {
+            let _ = terminal.put_str(mut g, 4, y, "⋯", ink(INK_FAINT, SURFACE))
+            let _ = put_text(mut g, NUMBER_WIDTH, y, width - NUMBER_WIDTH, l.text, ink(INK_FAINT, SURFACE))
+        },
+        .Note => { let _ = put_text(mut g, NUMBER_WIDTH, y, width - NUMBER_WIDTH, l.text, ink(WARN, SURFACE)) },
+        _ => draw_code_row(mut g, y, width, l, left),
+    }
+}
+
+priv fn draw_review_title(mut g: terminal.Grid, y: u64, width: u64, race: Race, r: Review) {
+    let f = race.fighters[r.slot]
+    let corner = Corner.of_slot(r.slot).hex()
+    let bg = blend(GROUND, corner, 36)
+    terminal.clear_rect(mut g, terminal.rect(0, y, width, 1), ink(INK, bg))
+    let _ = terminal.put_str(mut g, 0, y, "▌", ink(corner, bg))
+    let name_end = put_text(mut g, 2, y, width / 3, "${r.slot + 1} ${f.agent.label}", ink_bold(INK, bg))
+    let changes_end = draw_changes(mut g, name_end + 2, y, f.stat, INK, INK, bg)
+    let (path, place, total) = r.current_file()
+    if total == 0 { return }
+    let count = "file $place of $total"
+    let edge = put_right(mut g, changes_end + 2, width - 1, y, count, ink(INK, bg))
+    let room = edge.saturating_sub(changes_end + 4)
+    if room > 8 {
+        let shown = ui.tokens.fit_with(path, room, .Left, g.width_method)
+        let _ = put_right(mut g, changes_end + 2, edge - 2, y, shown, ink_bold(INK, bg))
+    }
+}
+
+/// Draws `r` over `area`.
+pub fn draw_review(mut g: terminal.Grid, area: ui.tokens.Area, race: Race, r: Review) {
+    let width = area.w.to_u64()
+    let top = area.y.to_u64()
+    let rows = area.h.to_u64() - 1
+    terminal.clear_rect(mut g, area, ink(INK, SURFACE))
+    draw_review_title(mut g, top, width, race, r)
+    if r.lines.len() == 0 {
+        let label = race.fighters[r.slot].agent.label
+        let _ = put_text(mut g, 2, top + 2, width - 3, "$label hasn't changed any files yet.", ink(INK_MUTED, SURFACE))
+        return
+    }
+    for row: u64 in 0..std.num.min(rows, r.lines.len() - r.top) {
+        draw_review_row(mut g, top + 1 + row, width, r.lines[r.top + row], r.left)
+    }
+}

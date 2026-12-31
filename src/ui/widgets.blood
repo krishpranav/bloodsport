@@ -32,6 +32,25 @@ pub fn put_hints(mut g: terminal.Grid, x: u64, right: u64, y: u64, hints: [KeyHi
     }
 }
 
+/// `s` without its first `cells` columns. Half of a wide character becomes a space.
+pub fn skip_cells(s: str, cells: u64) -> str {
+    if cells == 0 { return s.clone() }
+    let out = ""
+    let used = 0u64
+    for c in std.text.chars(s) {
+        let one = ""
+        one.push_char(c)
+        let width = ui.tokens.str_width_with(one, .Unicode)
+        if used >= cells && !(out.is_empty() && width == 0) {
+            out.push(one)
+        } else if used + width > cells {
+            out.push(" ")
+        }
+        used += width
+    }
+    out
+}
+
 /// Breaks `s` into lines of at most `width` cells, at spaces where it can.
 pub fn wrap_text(s: str, width: u64) -> Vec<str> {
     let lines: Vec<str> = []

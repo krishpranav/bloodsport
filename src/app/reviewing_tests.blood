@@ -1,0 +1,157 @@
+namespace bloodsport
+
+priv fn sample_lines() -> Vec<DiffLine> {
+    let lines: Vec<DiffLine> = []
+    for file: u64 in 0..3 {
+        lines.push(DiffLine { kind: .File, text: "src/file$file.ts" })
+        lines.push(DiffLine { kind: .Hunk, text: "function f$file()" })
+        for n: u64 in 1..=30 {
+            lines.push(DiffLine { kind: if n % 7 == 0 { .Added } else if n % 5 == 0 { .Removed } else { .Same }, text: "line $n of file $file", old_no: n, new_no: n })
+        }
+    }
+    lines
+}
+
+/// An arena whose first agent changed three files and whose diff is on screen.
+priv fn reviewing() -> Arena {
+    let a = arena_of(120, 30)
+    a.race.fighters[0].stat = DiffStat { tree: "t1", files: 3, added: 12, removed: 18 }
+    a.run_command(.ShowDiff, 0)
+    a.on_event(.DiffReady { slot: 0, tree: "t1", lines: sample_lines() }, 0)
+    a
+}
+
+test "asking for a diff requests it once and shows it when it arrives" {
+    let a = arena_of(120, 30)
+    a.race.fighters[0].stat = DiffStat { tree: "t1", files: 3 }
+    a.on_key(key_code('d'), 0)
+    assert a.view.review.is_none()
+    assert a.desk.len() == 1
+    a.on_event(.DiffReady { slot: 0, tree: "t1", lines: sample_lines() }, 0)
+    assert a.view.review.is_some()
+    a.on_key(key_code(ui.tokens.KEY_ESCAPE), 0)
+    assert a.view.review.is_none()
+    assert a.view.dialog.is_none()
+}
+
+test "moving through a diff stops at both ends and jumps by file" {
+    let a = reviewing()
+    a.on_key(key_code(ui.tokens.KEY_UP), 0)
+    let assert .Some(r) = a.view.review
+    assert r.top == 0
+    a.on_key(key_code('n'), 0)
+    let assert .Some(second) = a.view.review
+    assert second.current_file() == ("src/file1.ts", 2, 3)
+    a.on_key(key_code('p'), 0)
+    a.on_key(key_code(ui.tokens.KEY_END), 0)
+    let assert .Some(end) = a.view.review
+    assert end.top == end.lines.len() - review_rows(30)
+}
+
+test "new work refreshes the diff without losing the reader's place" {
+    let a = reviewing()
+    a.on_key(key_code('n'), 0)
+    a.desk.clear()
+    a.on_event(.Measured { slot: 0, stat: DiffStat { tree: "t2", files: 4 } }, 0)
+    assert a.desk.len() == 1
+    a.on_event(.DiffReady { slot: 0, tree: "t2", lines: sample_lines() }, 0)
+    let assert .Some(r) = a.view.review
+    assert r.tree == "t2"
+    assert r.top == 32
+}
+
+test "a diff that arrives after moving on isn't shown" {
+    let a = arena_of(120, 30)
+    a.race.fighters[0].stat = DiffStat { tree: "t1", files: 1 }
+    a.run_command(.ShowDiff, 0)
+    a.run_command(.FocusNext, 0)
+    a.on_event(.DiffReady { slot: 0, tree: "t1", lines: sample_lines() }, 0)
+    assert a.view.review.is_none()
+}
+
+test "keeping asks first, sends the files on screen, and ends the race only when it worked" {
+    let a = reviewing()
+    a.desk.clear()
+    a.on_key(key_code('k'), 0)
+    assert a.view.dialog.is_some()
+    assert a.desk.len() == 0
+    a.on_key(key_code('n'), 0)
+    assert a.desk.len() == 0
+    a.on_key(key_code('k'), 0)
+    a.on_key(key_code('y'), 0)
+    assert a.desk.len() == 1
+    a.on_event(.KeepFailed { slot: 0, why: "app.ts: patch does not apply" }, 0)
+    assert !a.is_over
+    a.on_event(.Kept { slot: 0 }, 0)
+    assert a.is_over
+    assert a.kept == .Some(0)
+}
+
+test "keeping says what's wrong with the work first" {
+    let a = reviewing()
+    a.race.fighters[0].stat.tests_changed = 2
+    a.race.fighters[0].verdict = .Failed { code: 1 }
+    a.on_key(key_code('k'), 60 * NS_PER_SEC)
+    let assert .Some(d) = a.view.dialog
+    assert d.body.starts_with("Its last check failed. It edited 2 existing tests.")
+    assert !d.body.contains("still working")
+}
+
+test "an agent with no changes has an empty diff and nothing to keep" {
+    let a = arena_of(120, 30)
+    a.on_key(key_code('k'), 0)
+    assert a.view.dialog.is_none()
+    assert a.view.note.is_some()
+    a.on_key(key_code('d'), 0)
+    assert a.desk.len() == 0
+    assert a.view.review.is_some()
+}
+
+test "the diff viewer paints every cell at every size" {
+    let a = reviewing()
+    for cols: u64 in [40u64, 63, 80, 120, 200] {
+        for rows: u64 in [12u64, 20, 50] {
+            a.resize(cols, rows, 0)
+            let g = terminal.new_grid(cols, rows)
+            a.draw(mut g, 0)
+            for row in 0..rows {
+                for col in 0..cols { assert has_background(g, col, row) }
+            }
+        }
+    }
+}
+
+test "the diff viewer at 100x12 matches cell for cell" {
+    let a = reviewing()
+    a.resize(100, 12, 0)
+    let g = terminal.new_grid(100, 12)
+    a.draw(mut g, 0)
+    assert screen_text(g) == """
+         BLOODSPORT  t                                                                check  true   00:00.0|
+        ▌ 1 claude  +12 −18                                                       src/file0.ts  file 1 of 3|
+          src/file0.ts|
+            ⋯   function f0()|
+            1   line 1 of file 0|
+            2   line 2 of file 0|
+            3   line 3 of file 0|
+            4   line 4 of file 0|
+            5 − line 5 of file 0|
+            6   line 6 of file 0|
+            7 + line 7 of file 0|
+          esc  back   k  keep   tab  next agent   n  next file   p  previous   ↑↓  scroll|
+
+        """
+}
+
+test "moving a diff sideways shows the rest of long lines" {
+    assert skip_cells("hello world", 6) == "world"
+    assert skip_cells("日本語", 3) == " 語"
+    assert skip_cells("abc", 0) == "abc"
+    assert skip_cells("abc", 9) == ""
+    let a = reviewing()
+    a.on_key(key_code(ui.tokens.KEY_RIGHT), 0)
+    a.resize(100, 12, 0)
+    let g = terminal.new_grid(100, 12)
+    a.draw(mut g, 0)
+    assert row_text(g, 4) == "    1   f file 0"
+}

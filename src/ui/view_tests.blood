@@ -70,7 +70,7 @@ test "the whole screen at 120x24 matches cell for cell" {
               agent                status          time      changes                 check|
         ▌ –   claude               ● needs you     02:09.0   +42 −7  3 files|
         ▌ –   codex                ● needs you     02:09.0   +1.2k −318  12 files    ✗ check failed (1)  edited 2 tests|
-          enter  type   tab  next   z  zoom   ↑↓  scroll   q  quit|
+          enter  type   tab  next   z  zoom   d  diff   k  keep   ↑↓  scroll   q  quit|
         """
     assert screen_text(draw_at(120, 24, race, View {}, 134_300 * NS_PER_MS)) == "$want\n"
 }
@@ -83,6 +83,7 @@ priv fn state_of(index: u64) -> (Race, View) {
         1 => { race.fighters[0].finish_ns = .Some(80 * NS_PER_SEC) },
         2 => {
             race.fighters[0].verdict = .Passed
+            race.fighters[0].passed_tree = "tree"
             race.fighters[0].finish_ns = .Some(80 * NS_PER_SEC)
             race.fighters[1].verdict = .Running { since_ns: 100 * NS_PER_SEC }
         },

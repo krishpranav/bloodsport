@@ -59,15 +59,6 @@ test "a pass is dropped when the agent went back to work during the check" {
     assert f.next_job(64 * SEC + QUIET_NS) == .Some(.Check)
 }
 
-test "files measured after a pass don't replace the winning files" {
-    let f = fighter("a")
-    f.saw_output(1, SEC)
-    f.start_job(.Check, 5 * SEC)
-    f.checked(stat_with(2, "good"), .Passed, "left")
-    f.measured(stat_with(9, "later"))
-    assert f.stat.files == 2
-}
-
 test "an agent that changed nothing can't finish" {
     let f = fighter("a")
     f.saw_output(1, SEC)
@@ -100,8 +91,10 @@ test "without a check, stopping after changes is done, and more work un-finishes
 test "places go by finish time" {
     let race = race_of(["a", "b", "c"], .Some("true"))
     race.fighters[0].verdict = .Passed
+    race.fighters[0].passed_tree = "tree"
     race.fighters[0].finish_ns = .Some(90 * SEC)
     race.fighters[2].verdict = .Passed
+    race.fighters[2].passed_tree = "tree"
     race.fighters[2].finish_ns = .Some(40 * SEC)
     assert race.ranking() == [2u64, 0]
     assert race.winner() == .Some(2)
@@ -112,6 +105,7 @@ test "nobody wins while an earlier finisher is still being checked" {
     race.fighters[0].last_output_ns = 50 * SEC
     race.fighters[0].start_job(.Check, 53 * SEC)
     race.fighters[1].verdict = .Passed
+    race.fighters[1].passed_tree = "tree"
     race.fighters[1].finish_ns = .Some(70 * SEC)
     assert race.winner().is_none()
     race.fighters[0].checked(stat_with(1, "t"), .Failed { code: 1 }, "t")
@@ -171,4 +165,34 @@ test "a broken job frees the agent for the next one" {
     f.job_broke()
     assert f.verdict == .None
     assert !f.is_job_running
+}
+
+test "work after a pass is measured and checked again, but the winning time stays" {
+    let race = Race { id: "r", task: "t", check: .Some("c"), base: "b", fighters: [fighter("a"), fighter("b")] }
+    race.fighters[0].saw_output(1, SEC)
+    race.fighters[0].start_job(.Check, 4 * SEC)
+    race.fighters[0].checked(stat_with(1, "x"), .Passed, "x-left")
+    assert race.winner() == .Some(0)
+    race.fighters[0].saw_output(1, 20 * SEC)
+    assert race.fighters[0].next_job(21 * SEC) == .Some(.Measure)
+    race.fighters[0].start_job(.Measure, 21 * SEC)
+    race.fighters[0].measured(stat_with(2, "y"))
+    assert race.fighters[0].stat.tree == "y"
+    assert race.fighters[0].verdict == .None
+    race.fighters[0].start_job(.Check, 24 * SEC)
+    assert race.winner() == .Some(0)
+    race.fighters[0].checked(stat_with(2, "y"), .Failed { code: 1 }, "y")
+    assert race.winner() == .Some(0)
+    assert race.fighters[0].finish_ns == .Some(SEC)
+    assert race.fighters[0].verdict == .Failed { code: 1 }
+}
+
+test "a pass stands while the files stay as the check left them" {
+    let f = fighter("a")
+    f.saw_output(1, SEC)
+    f.start_job(.Check, 4 * SEC)
+    f.checked(stat_with(1, "x"), .Passed, "x-left")
+    f.measured(stat_with(3, "x-left"))
+    assert f.verdict == .Passed
+    assert f.stat.tree == "x"
 }

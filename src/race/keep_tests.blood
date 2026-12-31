@@ -1,0 +1,87 @@
+namespace bloodsport
+
+/// A repository, and a worktree in it where an agent edited, added and deleted files.
+priv fn worked_repo(dir: str) -> (Repo, DiffStat) needs { std.sys.Process, std.sys.Fs } fails { GitError, BadInput, std.sys.IoError } {
+    let repo = seed_repo("$dir")?
+    let wt = "$dir/.bloodsport/races/r/a"
+    std.sys.Fs.make_dir_all("$dir/.bloodsport/races/r")?
+    std.sys.write_text("$dir/.bloodsport/.gitignore", "*\n")?
+    add_worktree(repo, wt, repo.head)?
+    std.sys.write_text("$wt/app.txt", "one\nTWO\nthree\n")?
+    std.sys.Fs.write("$wt/logo.bin", [0u8, 1, 2, 255, 0])?
+    std.sys.Fs.remove("$wt/tests/app_test.txt")?
+    let stat = measure(wt, repo.head)?
+    (repo, stat)
+}
+
+test "keeping puts edits, new binary files and deletions into the folder, staged" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (repo, stat) = worked_repo(tmp.path())?
+        apply_tree(repo.root, repo.head, stat.tree, "${repo.root}/.bloodsport/p.patch")?
+        assert std.sys.Fs.read_text("${repo.root}/app.txt")? == "one\nTWO\nthree\n"
+        assert std.sys.Fs.read("${repo.root}/logo.bin")? == [0u8, 1, 2, 255, 0]
+        assert !std.sys.Fs.exists("${repo.root}/tests/app_test.txt")?
+        assert run_git(repo.root, [], ["write-tree"])?.trim() == stat.tree
+        assert run_git(repo.root, [], ["rev-parse", "HEAD"])?.trim() == repo.head
+    }
+}
+
+test "keeping changes nothing at all when one file conflicts" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (repo, stat) = worked_repo(tmp.path())?
+        std.sys.write_text("${repo.root}/app.txt", "mine\n")?
+        let why = try { apply_tree(repo.root, repo.head, stat.tree, "${repo.root}/.bloodsport/p.patch")?; "" } catch { e => e.brief() }
+        assert why.contains("app.txt")
+        assert std.sys.Fs.read_text("${repo.root}/app.txt")? == "mine\n"
+        assert !std.sys.Fs.exists("${repo.root}/logo.bin")?
+        assert std.sys.Fs.exists("${repo.root}/tests/app_test.txt")?
+        assert run_git(repo.root, [], ["diff", "--cached", "--name-only"])? == ""
+    }
+}
+
+test "keeping leaves unrelated uncommitted work alone" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (repo, stat) = worked_repo(tmp.path())?
+        std.sys.write_text("${repo.root}/notes.txt", "my notes\n")?
+        std.sys.write_text("${repo.root}/app.txt", "one\ntwo\nthree\n")?
+        apply_tree(repo.root, repo.head, stat.tree, "${repo.root}/.bloodsport/p.patch")?
+        assert std.sys.Fs.read_text("${repo.root}/notes.txt")? == "my notes\n"
+        assert run_git(repo.root, [], ["diff", "--cached", "--name-only"])? == "app.txt\nlogo.bin\ntests/app_test.txt\n"
+    }
+}
+
+test "saved results survive deleting the worktree and need no git identity" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (repo, stat) = worked_repo(tmp.path())?
+        let commit = save_result(repo.root, repo.head, stat.tree, "r", "a", "a: do it")?
+        remove_worktree(repo.root, "${repo.root}/.bloodsport/races/r/a")?
+        assert !std.sys.Fs.exists("${repo.root}/.bloodsport/races/r/a")?
+        assert run_git(repo.root, [], ["rev-parse", result_ref("r", "a")])?.trim() == commit
+        assert run_git(repo.root, [], ["show", "$commit:app.txt"])? == "one\nTWO\nthree\n"
+        assert run_git(repo.root, [], ["branch", "--list"])?.trim() == "* main"
+    }
+}
+
+test "the diff to read has every file and ignores the user's git settings" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (repo, stat) = worked_repo(tmp.path())?
+        for pair in [("color.ui", "always"), ("diff.noprefix", "true"), ("diff.external", "false")] {
+            let _ = run_git(repo.root, [], ["config", pair.0.clone(), pair.1.clone()])?
+        }
+        let lines = parse_patch(diff_text(repo.root, repo.head, stat.tree)?)
+        let files = [l.text.clone() for l in lines if l.kind == .File]
+        assert files == ["app.txt", "logo.bin", "tests/app_test.txt"]
+        assert lines.find_index({ l => l.kind == .Added && l.text == "TWO" }).is_some()
+        apply_tree(repo.root, repo.head, stat.tree, "${repo.root}/.bloodsport/p.patch")?
+    }
+}

@@ -1,0 +1,127 @@
+/// What's written down about a race: `race.json` in its folder, for replays and cleaning up, and one
+/// line in your personal history, for `bloodsport stats`.
+namespace bloodsport
+
+/// How one agent did.
+@derive(std.Json, Eq, Show)
+pub struct FighterRecord {
+    pub agent: str,
+    pub slug: str,
+    /// `passed`, `failed`, `timed out`, `unchecked`, `no changes` or `unfinished`.
+    pub result: str,
+    /// Time to the first passing work (or, with no check, to the last change).
+    pub finish_ms: Option<u64>,
+    pub files: u64,
+    pub added: u64,
+    pub removed: u64,
+    pub tests_changed: u64,
+    /// Commit holding the agent's work, when it changed anything.
+    pub saved: Option<str>,
+}
+
+/// One race. `format` changes when older versions couldn't read it.
+@derive(std.Json, Eq, Show)
+pub struct RaceRecord {
+    pub format: u64,
+    pub id: str,
+    pub task: str,
+    pub check: Option<str>,
+    pub base: str,
+    pub is_finished: bool,
+    pub winner: Option<str>,
+    pub kept: Option<str>,
+    pub fighters: Vec<FighterRecord>,
+}
+
+pub const RECORD_FORMAT: u64 = 1
+
+/// The one-word result for `f`.
+pub fn result_of(f: Fighter, has_check: bool) -> str {
+    if !f.passed_tree.is_empty() { return "passed" }
+    if f.stat.files == 0 { return "no changes" }
+    match f.verdict {
+        .Failed { .. } => "failed",
+        .TimedOut => "timed out",
+        _ => if has_check { "unfinished" } else { "unchecked" },
+    }
+}
+
+/// `race` as a record. `saved` holds each agent's commit by slot.
+pub fn record_of(race: Race, saved: Vec<Option<str>>, kept: Option<u64>, is_finished: bool) -> RaceRecord {
+    let fighters: Vec<FighterRecord> = []
+    for slot: u64 in 0..race.fighters.len() {
+        let f = race.fighters[slot]
+        fighters.push(FighterRecord {
+            agent: f.agent.label.clone(),
+            slug: f.agent.slug.clone(),
+            result: result_of(f, race.check.is_some()),
+            finish_ms: match f.finish_ns { .Some(ns) => .Some(ns / NS_PER_MS), .None => .None },
+            files: f.stat.files,
+            added: f.stat.added,
+            removed: f.stat.removed,
+            tests_changed: f.stat.tests_changed,
+            saved: if slot < saved.len() { saved[slot].clone() } else { .None },
+        })
+    }
+    RaceRecord {
+        format: RECORD_FORMAT,
+        id: race.id.clone(),
+        task: race.task.clone(),
+        check: race.check.clone(),
+        base: race.base.clone(),
+        is_finished,
+        winner: label_at(race, race.winner()),
+        kept: label_at(race, kept),
+        fighters,
+    }
+}
+
+priv fn label_at(race: Race, slot: Option<u64>) -> Option<str> {
+    match slot { .Some(s) => .Some(race.fighters[s].agent.label.clone()), .None => .None }
+}
+
+/// Folder of race `id`.
+pub fn race_dir(root: str, id: str) -> str { "$root/$HOME_DIR/races/$id" }
+
+/// Writes `record` so that a crash leaves either the old file or the new one, never half of one.
+pub fn write_record(root: str, record: RaceRecord) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${race_dir(root, record.id)}/race.json"
+    std.sys.write_text("$path.new", "${std.json.encode(record)}\n")?
+    std.sys.Fs.rename("$path.new", path)?
+}
+
+/// Reads the record of race `id`, or `.None` when it's missing or unreadable.
+pub fn read_record(root: str, id: str) -> Option<RaceRecord> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("${race_dir(root, id)}/race.json") catch { _ => return .None }
+    let record = std.json.decode<RaceRecord>(text) catch { _ => return .None }
+    if record.format == RECORD_FORMAT { .Some(record) } else { .None }
+}
+
+/// Saves the files of the agent at `slot` and returns their commit, or `.None` if none changed.
+priv fn save_one(mut race: Race, slot: u64) -> Option<str> needs { std.sys.Process, std.sys.Fs } fails { GitError } {
+    // A pass keeps the files it judged; anything else keeps the latest.
+    if !(race.fighters[slot].verdict is .Passed) {
+        let stat = measure(race.fighters[slot].path, race.base)?
+        race.fighters[slot].stat = stat
+    }
+    let f = race.fighters[slot]
+    if f.stat.files == 0 { return .None }
+    .Some(save_result(race.root, race.base, f.stat.tree, race.id, f.agent.slug, "${f.agent.label}: ${race.task}")?)
+}
+
+/// Saves every agent's work in git. Returns the commits by slot, and what went wrong.
+pub fn save_all(mut race: Race) -> (Vec<Option<str>>, Vec<str>) needs { std.sys.Process, std.sys.Fs } {
+    let saved: Vec<Option<str>> = []
+    let problems: Vec<str> = []
+    for slot: u64 in 0..race.fighters.len() {
+        let commit = save_one(mut race, slot) catch {
+            e => {
+                let f = race.fighters[slot]
+                problems.push("${f.agent.label}'s work couldn't be saved in git (${e.brief()}); it's still in ${f.path}")
+                .None
+            },
+        }
+        saved.push(commit)
+    }
+    (saved, problems)
+}

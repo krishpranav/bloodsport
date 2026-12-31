@@ -25,15 +25,13 @@ test "blend covers both ends and the middle" {
 
 test "every slot has its own corner colour" {
     for a: u64 in 0..MAX_FIGHTERS {
-        for b: u64 in 0..MAX_FIGHTERS {
-            if a != b { assert Corner.of_slot(a).hex() != Corner.of_slot(b).hex() }
-        }
+        for b: u64 in 0..a { assert Corner.of_slot(a).hex() != Corner.of_slot(b).hex() }
     }
 }
 
 test "text and state colours stay readable on every surface" {
     for surface in [GROUND, SURFACE, RAISED] {
-        for color in [INK, INK_MUTED, PASS, FAIL, WARN] {
+        for color in [INK, INK_MUTED, INK_FAINT, PASS, FAIL, WARN] {
             assert contrast(color, surface) >= 4.5
         }
         for slot: u64 in 0..MAX_FIGHTERS {

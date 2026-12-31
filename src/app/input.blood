@@ -13,6 +13,14 @@ pub enum Command {
     FocusPrev,
     Focus { slot: u64 },
     ToggleZoom,
+    ShowDiff,
+    CloseDiff,
+    Keep,
+    NextFile,
+    PrevFile,
+    /// Columns to move a diff sideways.
+    Sideways { cols: i64 },
+    ScrollToStart,
     /// Rows to scroll: positive goes back in history.
     Scroll { rows: i64 },
     ScrollPage { is_up: bool },
@@ -68,17 +76,45 @@ pub fn watch_command(k: KeyPress) -> Command {
     if k.code == ui.tokens.KEY_TAB && mods == terminal.MOD_SHIFT { return .FocusPrev }
     if (mods & ~terminal.MOD_SHIFT) != 0 { return .None }
     match k.code {
-        ui.tokens.KEY_ENTER | 'i' => .StartTyping,
-        ui.tokens.KEY_TAB | ui.tokens.KEY_RIGHT | 'l' => .FocusNext,
-        ui.tokens.KEY_LEFT | 'h' => .FocusPrev,
+        ui.tokens.KEY_ENTER => .StartTyping,
+        ui.tokens.KEY_TAB | ui.tokens.KEY_RIGHT => .FocusNext,
+        ui.tokens.KEY_LEFT => .FocusPrev,
         '1' | '2' | '3' | '4' => .Focus { slot: (k.code - '1').to_u64() },
         'z' => .ToggleZoom,
-        ui.tokens.KEY_UP | 'k' => .Scroll { rows: 1 },
-        ui.tokens.KEY_DOWN | 'j' => .Scroll { rows: -1 },
+        'd' => .ShowDiff,
+        'k' => .Keep,
+        ui.tokens.KEY_UP => .Scroll { rows: 1 },
+        ui.tokens.KEY_DOWN => .Scroll { rows: -1 },
         ui.tokens.KEY_PAGE_UP => .ScrollPage { is_up: true },
         ui.tokens.KEY_PAGE_DOWN => .ScrollPage { is_up: false },
-        ui.tokens.KEY_END | 'G' => .ScrollToEnd,
+        ui.tokens.KEY_END => .ScrollToEnd,
         'q' => .Quit,
+        _ => .None,
+    }
+}
+
+/// The command for `k` while a diff is on screen.
+pub fn review_command(k: KeyPress) -> Command {
+    if k.kind == terminal.KEY_RELEASE { return .None }
+    if is_interrupt(k) { return .Quit }
+    let mods = k.mods & ~LOCK_MODS
+    if k.code == ui.tokens.KEY_TAB && mods == terminal.MOD_SHIFT { return .FocusPrev }
+    if (mods & ~terminal.MOD_SHIFT) != 0 { return .None }
+    match k.code {
+        ui.tokens.KEY_ESCAPE | 'd' | 'q' => .CloseDiff,
+        ui.tokens.KEY_TAB => .FocusNext,
+        '1' | '2' | '3' | '4' => .Focus { slot: (k.code - '1').to_u64() },
+        'k' => .Keep,
+        'n' => .NextFile,
+        'p' => .PrevFile,
+        ui.tokens.KEY_UP => .Scroll { rows: 1 },
+        ui.tokens.KEY_DOWN => .Scroll { rows: -1 },
+        ui.tokens.KEY_LEFT => .Sideways { cols: -8 },
+        ui.tokens.KEY_RIGHT => .Sideways { cols: 8 },
+        ui.tokens.KEY_PAGE_UP => .ScrollPage { is_up: true },
+        ui.tokens.KEY_PAGE_DOWN | ' ' => .ScrollPage { is_up: false },
+        ui.tokens.KEY_HOME => .ScrollToStart,
+        ui.tokens.KEY_END => .ScrollToEnd,
         _ => .None,
     }
 }

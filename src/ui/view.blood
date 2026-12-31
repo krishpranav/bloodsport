@@ -19,6 +19,8 @@ pub struct View {
     /// A short message in the footer, and when it goes away.
     pub note: Option<(str, u64)> = .None,
     pub dialog: Option<Dialog> = .None,
+    /// The diff on screen, in place of the agents.
+    pub review: Option<Review> = .None,
 }
 
 /// A status as words with a mark, and its colour.
@@ -49,7 +51,7 @@ pub fn minutes_text(ns: u64) -> str {
 }
 
 /// `+42 −7`, or `""` before anything changed.
-priv fn draw_changes(mut g: terminal.Grid, x: u64, y: u64, stat: DiffStat, plus: u32, minus: u32, bg: u32) -> u64 {
+pub fn draw_changes(mut g: terminal.Grid, x: u64, y: u64, stat: DiffStat, plus: u32, minus: u32, bg: u32) -> u64 {
     if stat.files == 0 { return x }
     let at = terminal.put_str(mut g, x, y, "+${count_text(stat.added)}", ink(plus, bg))
     terminal.put_str(mut g, at + 1, y, "−${count_text(stat.removed)}", ink(minus, bg))
@@ -228,9 +230,17 @@ priv fn draw_footer(mut g: terminal.Grid, area: ui.tokens.Area, race: Race, view
         put_hints(mut g, at + 2, right, y, [KeyHint { key: "ctrl-]", label: "stop typing" }], RAISED)
         return
     }
+    if view.review.is_some() {
+        put_hints(mut g, 1, right, y, [
+            KeyHint { key: "esc", label: "back" }, KeyHint { key: "k", label: "keep" }, KeyHint { key: "tab", label: "next agent" },
+            KeyHint { key: "n", label: "next file" }, KeyHint { key: "p", label: "previous" }, KeyHint { key: "↑↓", label: "scroll" },
+        ], RAISED)
+        return
+    }
     put_hints(mut g, 1, right, y, [
         KeyHint { key: "enter", label: "type" }, KeyHint { key: "tab", label: "next" },
         KeyHint { key: "z", label: if view.is_zoomed { "show all" } else { "zoom" } },
+        KeyHint { key: "d", label: "diff" }, KeyHint { key: "k", label: "keep" },
         KeyHint { key: "↑↓", label: "scroll" }, KeyHint { key: "q", label: "quit" },
     ], RAISED)
 }
@@ -279,6 +289,12 @@ pub fn draw_race(mut g: terminal.Grid, race: Race, mut panes: Vec<Pane>, view: V
     // The gutters between panes show the ground colour.
     terminal.clear_rect(mut g, terminal.rect(0, 1, l.cols, l.rows - 2), ink(INK, GROUND))
     draw_header(mut g, l.header, race, now_ns)
+    if view.review is .Some(review) {
+        draw_review(mut g, review_area(l.cols, l.rows), race, review)
+        draw_footer(mut g, l.footer, race, view, now_ns)
+        if view.dialog is .Some(d) { draw_dialog(mut g, l.cols, l.rows, d) }
+        return
+    }
     for p in l.panes {
         panes[p.slot].paint(mut g, p.body)
         draw_title(mut g, p.title, race, p.slot, view, panes[p.slot].term.viewport_offset(), now_ns)

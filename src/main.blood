@@ -1,13 +1,38 @@
 namespace bloodsport
 
-pub fn greet() -> str {
-    "hello from bloodsport\n"
+/// Runs one command line and returns the exit code: 0 done, 1 failed, 2 wrong usage.
+priv fn exec(words: Vec<str>) -> u8
+needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup } {
+    let parsed = try { parse_cli(words)? } catch {
+        usage => {
+            let code = usage.code
+            if usage.kind is .Error { .. } {
+                std.sys.Stdio.eprintln(cli.show(move usage))
+                return code
+            }
+            std.sys.Stdio.write_out(usage.message) catch { std.sys.IoError { .. } => return 1 }
+            return 0
+        },
+    }
+    try {
+        match parsed {
+            .Race { agents, check, setup, yes, task } => race_command(plan_race(task, agents, check, setup)?, yes)?,
+            .Clean { yes } => clean_command(yes)?,
+        }
+    } catch {
+        BadInput { why } => { std.sys.Stdio.eprintln("bloodsport: $why"); 2 },
+        GitError { command, detail } => { std.sys.Stdio.eprintln("bloodsport: git $command failed: $detail"); 1 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodsport: $path: $kind"); 1 },
+    }
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
-}
-
-test "greets" {
-    assert greet() == "hello from bloodsport\n"
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemFs, std.sys.FsSys, std.sys.SystemProcess, std.sys.Clock.Live,
+        std.tasks.PoolTasks, std.os.Libc, std.os.ExitCleanup,
+        terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        exec(std.os.args())
+    }
 }

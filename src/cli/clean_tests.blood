@@ -1,0 +1,54 @@
+namespace bloodsport
+
+test "only race folders count, never links or other names" {
+    for name in ["20261231-143055", "20261231-143055-2"] { assert is_race_id(name) }
+    for name in ["..", "", "20261231", "20261231-14305x", "20261231-143055-", "x-20261231-143055", "20261231-143055-2-3"] {
+        assert !is_race_id(name)
+    }
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        assert list_races(tmp.path())?.len() == 0
+        let races = "${tmp.path()}/$HOME_DIR/races"
+        std.sys.Fs.make_dir_all("$races/20261231-000002")?
+        std.sys.Fs.make_dir_all("$races/20261231-000001")?
+        std.sys.Fs.make_dir_all("${tmp.path()}/precious")?
+        std.sys.Fs.symlink("${tmp.path()}/precious", "$races/20261231-000003")?
+        std.sys.write_text("$races/20261231-000004", "a file")?
+        assert list_races(tmp.path())? == ["20261231-000001", "20261231-000002"]
+    }
+}
+
+test "cleaning after a crash saves unsaved work before deleting" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = seed_repo(tmp.path())?
+        let id = "20261231-010203"
+        let race = prepare_race(repo, id, "t", .None, parse_agents("claude,codex", "t")?)?
+        write_record(repo.root, record_of(race, [], .None, false))?
+        std.sys.write_text("${race.fighters[0].path}/half-done.txt", "work\n")?
+        clean_race(repo.root, id)?
+        assert !std.sys.Fs.exists(race_dir(repo.root, id))?
+        assert run_git(repo.root, [], ["show", "${result_ref(id, "claude")}:half-done.txt"])? == "work\n"
+        assert run_git(repo.root, [], ["worktree", "list"])?.trim().split("\n").len() == 1
+        assert std.sys.Fs.read_text("${repo.root}/app.txt")? == "one\ntwo\nthree\n"
+    }
+}
+
+test "a folder whose work can't be saved is never deleted" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bloodsport")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = seed_repo(tmp.path())?
+        let id = "20261231-010203"
+        std.sys.Fs.make_dir_all(race_dir(repo.root, id))?
+        let why = try { clean_race(repo.root, id)?; "" } catch {
+            BadInput { why } => why,
+            GitError { detail, .. } => detail,
+            std.sys.IoError { path, .. } => path,
+        }
+        assert why.contains("no readable race.json")
+        assert std.sys.Fs.exists(race_dir(repo.root, id))?
+    }
+}

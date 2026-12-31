@@ -1,0 +1,102 @@
+/// Opening, moving through and keeping an agent's changes.
+namespace bloodsport
+
+/// Asks for the diff of the agent at `slot`, or shows an empty one when nothing changed.
+pub fn open_diff(mut a: Arena, slot: u64) {
+    let stat = a.race.fighters[slot].stat
+    if stat.files == 0 {
+        a.view.review = .Some(Review { slot, lines: [] })
+        return
+    }
+    a.desk.push(.Diff { slot, tree: stat.tree.clone() })
+}
+
+/// Shows a diff that arrived. Refreshing the diff already on screen keeps the reader's place.
+pub fn show_diff(mut a: Arena, slot: u64, tree: str, move lines: Vec<DiffLine>) {
+    if slot != a.view.focus { return }
+    let fresh = Review { slot, tree: tree.clone(), lines }
+    if a.view.review is .Some(old) && old.slot == slot {
+        fresh.left = old.left
+        fresh.move_by(old.top.to_i64(), review_rows(a.rows))
+    }
+    a.view.review = .Some(fresh)
+}
+
+/// Fetches the diff on screen again when its agent has changed more files since.
+pub fn refresh_diff(mut a: Arena, slot: u64) {
+    let is_stale = match a.view.review {
+        .Some(r) => r.slot == slot && r.tree != a.race.fighters[slot].stat.tree,
+        .None => false,
+    }
+    if is_stale { open_diff(mut a, slot) }
+}
+
+/// Moves to another agent's diff, keeping the current one up until the next is ready.
+priv fn review_agent(mut a: Arena, slot: u64) {
+    if slot >= a.panes.len() || slot == a.view.focus { return }
+    a.view.focus = slot
+    open_diff(mut a, slot)
+}
+
+/// Handles commands that mean something different inside the diff viewer. Returns `false` for the
+/// rest.
+pub fn run_review_command(mut a: Arena, cmd: Command, now_ns: u64) -> bool {
+    let visible = review_rows(a.rows)
+    let count = a.panes.len()
+    let focus = a.view.focus
+    match cmd {
+        .CloseDiff => {
+            a.view.review = .None
+            // A zoomed view may now show a different agent.
+            fit_panes(mut a, now_ns)
+        },
+        .FocusNext => review_agent(mut a, (focus + 1) % count),
+        .FocusPrev => review_agent(mut a, (focus + count - 1) % count),
+        .Focus { slot } => review_agent(mut a, slot),
+        .Scroll { rows } => with_review(mut a, { mut r => r.move_by(-rows, visible) }),
+        .ScrollPage { is_up } => {
+            let page = std.num.max(visible, 3).to_i64() - 2
+            with_review(mut a, { mut r => r.move_by(if is_up { -page } else { page }, visible) })
+        },
+        .ScrollToStart => with_review(mut a, { mut r => r.top = 0 }),
+        .ScrollToEnd => with_review(mut a, { mut r => r.move_by(MAX_DIFF_LINES.to_i64() + 1, visible) }),
+        .NextFile => with_review(mut a, { mut r => r.jump_file(true, visible) }),
+        .PrevFile => with_review(mut a, { mut r => r.jump_file(false, visible) }),
+        .Sideways { cols } => with_review(mut a, { mut r => r.shift(cols) }),
+        _ => return false,
+    }
+    true
+}
+
+priv fn with_review(mut a: Arena, change: |mut Review|) {
+    let .Some(r) = std.mem.replace(mut a.view.review, .None) else { return }
+    change(mut r)
+    a.view.review = .Some(r)
+}
+
+/// What keeping `f`'s work means, with anything the user should know first.
+priv fn keep_text(f: Fighter, now_ns: u64, has_check: bool) -> str {
+    let parts: Vec<str> = []
+    if f.verdict is .Failed { .. } | .TimedOut { parts.push("Its last check failed.") }
+    if f.stat.tests_changed > 0 { parts.push("It edited ${plural(f.stat.tests_changed, "existing test", "existing tests")}.") }
+    if f.status(now_ns, has_check) is .Working | .Checking { parts.push("It's still working, so you'd get what it has so far.") }
+    parts.push("${plural(f.stat.files, "file", "files")} will change in your folder, staged but not committed. This ends the race. Everyone's work is also saved in git.")
+    std.text.join(parts, " ")
+}
+
+/// Asks before keeping the work of the agent at `slot`.
+pub fn ask_keep(mut a: Arena, slot: u64, now_ns: u64) {
+    let f = a.race.fighters[slot]
+    let label = f.agent.label.clone()
+    if f.stat.files == 0 {
+        a.say("$label hasn't changed any files yet, so there is nothing to keep", now_ns)
+        return
+    }
+    a.view.dialog = .Some(Dialog {
+        title: "Keep $label's code?",
+        body: keep_text(f, now_ns, a.race.check.is_some()),
+        yes: "keep it",
+        no: "go back",
+    })
+    a.question = .Keep { slot }
+}

@@ -1,0 +1,120 @@
+/// Reads `git diff` text into lines the diff viewer can draw.
+namespace bloodsport
+
+/// What a line of a diff is.
+@derive(Copy, Eq, Show)
+pub enum DiffKind { File, Hunk, Added, Removed, Same, Note }
+
+/// One line to show. Line numbers are 0 where they don't apply.
+@derive(Eq, Show)
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub text: str,
+    pub old_no: u64 = 0,
+    pub new_no: u64 = 0,
+}
+
+/// Lines shown before the rest is left out, so a huge generated file can't stall the screen.
+pub const MAX_DIFF_LINES: u64 = 50_000
+priv const TAB: str = "    "
+
+/// `s` with tabs widened and control characters made visible, so file content can't drive the
+/// terminal.
+pub fn printable(s: str) -> str {
+    let out = ""
+    for c in std.text.chars(s) {
+        let code: u32 = c
+        if code == 9 {
+            out.push(TAB)
+        } else if code == 13 {
+            continue
+        } else if code < 32 || (code >= 127 && code < 160) {
+            out.push("·")
+        } else {
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+/// The start and length in one side of a hunk header: `12,3` or `12`.
+priv fn range_of(side: str) -> (u64, u64) {
+    let parts = side.split(",")
+    let start = std.num.parse_u64(parts[0]) ?? 0
+    (start, if parts.len() > 1 { std.num.parse_u64(parts[1]) ?? 0 } else { 1 })
+}
+
+/// Where the parser is inside a hunk.
+priv struct HunkState { old_no: u64, new_no: u64, old_left: u64, new_left: u64 }
+
+priv fn hunk_start(line: str) -> (HunkState, str) {
+    let words = line.split(" ")
+    if words.len() < 4 { return (HunkState { old_no: 0, new_no: 0, old_left: 0, new_left: 0 }, "") }
+    let old = range_of(words[1][1..words[1].len()])
+    let new = range_of(words[2][1..words[2].len()])
+    let close = line.find(" @@") ?? line.len()
+    let context = if close + 4 < line.len() { line[close + 4..line.len()].clone() } else { "" }
+    (HunkState { old_no: old.0, new_no: new.0, old_left: old.1, new_left: new.1 }, context)
+}
+
+/// Reads one line inside a hunk.
+priv fn hunk_line(mut h: HunkState, line: str) -> DiffLine {
+    let mark = if line.is_empty() { " " } else { line[0..1].clone() }
+    let text = if line.is_empty() { "" } else { printable(line[1..line.len()]) }
+    if mark == "+" {
+        h.new_no += 1
+        h.new_left = h.new_left.saturating_sub(1)
+        return DiffLine { kind: .Added, text, new_no: h.new_no - 1 }
+    }
+    if mark == "-" {
+        h.old_no += 1
+        h.old_left = h.old_left.saturating_sub(1)
+        return DiffLine { kind: .Removed, text, old_no: h.old_no - 1 }
+    }
+    h.old_no += 1
+    h.new_no += 1
+    h.old_left = h.old_left.saturating_sub(1)
+    h.new_left = h.new_left.saturating_sub(1)
+    DiffLine { kind: .Same, text, old_no: h.old_no - 1, new_no: h.new_no - 1 }
+}
+
+/// The path in `diff --git a/PATH b/PATH`, for files whose diff has no `+++` line.
+priv fn header_path(line: str) -> str {
+    let at = line.rfind(" b/") ?? return line.clone()
+    line[at + 3..line.len()].clone()
+}
+
+/// The line that describes a file header `line`, if it says something worth showing.
+priv fn note_of(line: str) -> Option<str> {
+    if line.starts_with("new file") { return .Some("new file") }
+    if line.starts_with("deleted file") { return .Some("deleted") }
+    if line.starts_with("rename from ") { return .Some("was ${printable(line["rename from ".len()..line.len()])}") }
+    if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") { return .Some("binary file, not shown") }
+    if line.starts_with("new mode ") { return .Some("permissions changed") }
+    .None
+}
+
+/// Reads a whole patch. Every file starts with a `File` line holding its path.
+pub fn parse_patch(patch: str) -> Vec<DiffLine> {
+    let lines: Vec<DiffLine> = []
+    let h = HunkState { old_no: 0, new_no: 0, old_left: 0, new_left: 0 }
+    for line in patch.split("\n") {
+        if lines.len() >= MAX_DIFF_LINES {
+            lines.push(DiffLine { kind: .Note, text: "the rest is too long to show here" })
+            return lines
+        }
+        if h.old_left > 0 || h.new_left > 0 {
+            if line.starts_with("\\") { continue }
+            lines.push(hunk_line(mut h, line))
+        } else if line.starts_with("diff --git ") {
+            lines.push(DiffLine { kind: .File, text: printable(header_path(line)) })
+        } else if line.starts_with("@@ ") {
+            let (state, context) = hunk_start(line)
+            h = state
+            lines.push(DiffLine { kind: .Hunk, text: printable(context) })
+        } else if note_of(line) is .Some(text) {
+            lines.push(DiffLine { kind: .Note, text })
+        }
+    }
+    lines
+}

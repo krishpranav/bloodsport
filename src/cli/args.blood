@@ -20,6 +20,11 @@ pub enum Cli {
         @cli.Command(positional: true, value_name: "TASK", help: "What the agents should do, in quotes")
         task: Option<str>,
     },
+    @cli.Command(help: "Delete finished races' folders; every agent's work stays in git")
+    Clean {
+        @cli.Command(short: "y", help: "Delete without asking")
+        yes: bool,
+    },
 }
 
 /// Reads the command line.

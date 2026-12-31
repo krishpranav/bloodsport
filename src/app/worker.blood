@@ -11,6 +11,16 @@ pub enum Event {
     CheckStarted { slot: u64 },
     Checked { slot: u64, stat: DiffStat, end: CheckEnd, left: str },
     JobBroke { slot: u64, why: str },
+    DiffReady { slot: u64, tree: str, lines: Vec<DiffLine> },
+    /// The agent's work is in the user's folder.
+    Kept { slot: u64 },
+    KeepFailed { slot: u64, why: str },
+}
+
+/// Something the user asked for that needs git: reading an agent's diff, or keeping its work.
+pub enum DeskOrder {
+    Diff { slot: u64, tree: str },
+    Keep { slot: u64, tree: str },
 }
 
 /// A job for the worker. `known_tree` is the tree the last check already judged.
@@ -125,6 +135,24 @@ needs { std.sys.Process, std.sys.Fs, terminal.TermWakeSys } {
         } catch {
             GitError { command, detail } => .JobBroke { slot, why: "git $command: $detail" },
             std.sys.IoError { kind, path } => .JobBroke { slot, why: "$path: $kind" },
+        }
+        if !post(events, waker, move ev) { return }
+    }
+}
+
+/// Serves the user's diff and keep requests in order until `orders` closes.
+pub fn run_desk(root: str, base: str, patch: str, orders: std.sync.Channel<DeskOrder>, events: std.sync.Channel<Event>, waker: terminal.Waker)
+needs { std.sys.Process, terminal.TermWakeSys } {
+    loop {
+        let order = orders.recv() catch { std.sync.ChannelClosed {} => return }
+        let ev: Event = match move order {
+            .Diff { slot, tree } => try {
+                .DiffReady { slot, lines: parse_patch(diff_text(root, base, tree)?), tree }
+            } catch { e => .JobBroke { slot, why: "couldn't read the diff: ${e.brief()}" } },
+            .Keep { slot, tree } => try {
+                apply_tree(root, base, tree, patch)?
+                .Kept { slot }
+            } catch { e => .KeepFailed { slot, why: e.brief() } },
         }
         if !post(events, waker, move ev) { return }
     }

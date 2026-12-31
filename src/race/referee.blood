@@ -46,7 +46,8 @@ pub struct Fighter {
     pub last_output_ns: u64 = 0,
     pub stat: DiffStat = DiffStat {},
     pub verdict: Verdict = .None,
-    /// Git tree that passed, saved before the check ran so its leftovers aren't included.
+    /// Git tree that last passed, `""` when none has. Taken before the check ran, so the check's
+    /// leftovers aren't in it.
     pub passed_tree: str = "",
     /// When the agent finished the work that passed (or, with no check, its latest work).
     pub finish_ns: Option<u64> = .None,
@@ -68,6 +69,8 @@ pub struct Fighter {
 /// The whole race.
 pub struct Race {
     pub id: str,
+    /// Top folder of the repository the race runs in.
+    pub root: str = "",
     pub task: str,
     pub check: Option<str>,
     pub base: str,
@@ -127,7 +130,7 @@ pub fn Fighter.status(f: Fighter, now_ns: u64, has_check: bool) -> Status {
 /// Each quiet spell is checked once. The check job measures first, and skips the command when the
 /// agent hasn't changed anything.
 pub fn Fighter.next_job(f: Fighter, now_ns: u64) -> Option<Job> {
-    if f.is_job_running || f.verdict is .Passed { return .None }
+    if f.is_job_running { return .None }
     if f.is_quiet(now_ns) {
         return if f.checked_output_ns == .Some(f.last_output_ns) { .None } else { .Some(.Check) }
     }
@@ -158,6 +161,8 @@ pub fn Fighter.job_broke(mut f: Fighter) {
 /// Records a finished measurement.
 pub fn Fighter.measured(mut f: Fighter, move stat: DiffStat) {
     f.is_job_running = false
+    // A pass stands until the files it judged change.
+    if f.verdict is .Passed && stat.tree != f.known_tree && stat.tree != f.passed_tree { f.verdict = .None }
     if !(f.verdict is .Passed) { f.stat = stat }
 }
 
@@ -191,6 +196,7 @@ pub fn Fighter.checked(mut f: Fighter, move stat: DiffStat, end: CheckEnd, left:
     match end {
         .NoChanges => {
             f.verdict = .None
+            f.passed_tree = ""
             f.finish_ns = .None
         },
         .Unchanged => (),
@@ -199,9 +205,10 @@ pub fn Fighter.checked(mut f: Fighter, move stat: DiffStat, end: CheckEnd, left:
         .TimedOut => { f.verdict = if is_current { .TimedOut } else { .None } },
         .Passed => {
             if is_current {
+                // The first pass sets the time; later work can't make it better or worse.
+                if f.passed_tree.is_empty() { f.finish_ns = f.checked_output_ns }
                 f.verdict = .Passed
                 f.passed_tree = tree
-                f.finish_ns = f.checked_output_ns
             } else {
                 f.verdict = .None
             }
@@ -214,7 +221,7 @@ pub fn Race.ranking(r: Race) -> Vec<u64> {
     let done: Vec<(u64, u64)> = []
     for slot: u64 in 0..r.fighters.len() {
         let f = r.fighters[slot]
-        if f.finish_ns is .Some(at) && (r.check.is_none() || f.verdict is .Passed) { done.push((at, slot)) }
+        if f.finish_ns is .Some(at) && (r.check.is_none() || !f.passed_tree.is_empty()) { done.push((at, slot)) }
     }
     done.sort()
     let slots: Vec<u64> = []
@@ -232,7 +239,7 @@ pub fn Race.winner(r: Race) -> Option<u64> {
     if order.len() == 0 { return .None }
     let best = r.fighters[order[0]].finish_ns ?? 0
     for f in r.fighters {
-        if f.is_check_running && (f.checked_output_ns ?? 0) < best { return .None }
+        if f.is_check_running && f.passed_tree.is_empty() && (f.checked_output_ns ?? 0) < best { return .None }
     }
     .Some(order[0])
 }

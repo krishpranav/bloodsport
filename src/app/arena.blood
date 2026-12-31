@@ -13,7 +13,7 @@ priv const NOTE_NS: u64 = 5_000_000_000
 
 /// The question behind an open dialog.
 @derive(Copy, Eq, Show)
-pub enum Question { None, StopRace }
+pub enum Question { None, StopRace, Keep { slot: u64 } }
 
 /// Main-loop state for one agent's terminal connection.
 pub struct Link {
@@ -32,6 +32,10 @@ pub struct Arena {
     pub cols: u64,
     pub rows: u64,
     pub question: Question = .None,
+    /// Requests for the desk, taken by the main loop.
+    pub desk: Vec<DeskOrder> = [],
+    /// Whose work is in the user's folder now.
+    pub kept: Option<u64> = .None,
     pub is_over: bool = false,
 }
 
@@ -119,9 +123,24 @@ pub fn Arena.on_event(mut a: Arena, move ev: Event, now_ns: u64) {
     match move ev {
         .Output { slot, bytes } => on_output(mut a, slot, bytes, now_ns),
         .Closed { .. } => (),
-        .Measured { slot, stat } => a.race.fighters[slot].measured(move stat),
+        .Measured { slot, stat } => {
+            a.race.fighters[slot].measured(move stat)
+            refresh_diff(mut a, slot)
+        },
         .CheckStarted { slot } => a.race.fighters[slot].check_started(now_ns),
-        .Checked { slot, stat, end, left } => a.race.fighters[slot].checked(move stat, end, left),
+        .Checked { slot, stat, end, left } => {
+            a.race.fighters[slot].checked(move stat, end, left)
+            refresh_diff(mut a, slot)
+        },
+        .DiffReady { slot, tree, lines } => show_diff(mut a, slot, tree, move lines),
+        .Kept { slot } => {
+            a.kept = .Some(slot)
+            a.is_over = true
+        },
+        .KeepFailed { slot, why } => {
+            let label = a.race.fighters[slot].agent.label.clone()
+            a.say("$label's changes don't fit your folder, so nothing was changed: $why", now_ns)
+        },
         .JobBroke { slot, why } => {
             a.race.fighters[slot].job_broke()
             let label = a.race.fighters[slot].agent.label.clone()
@@ -152,17 +171,25 @@ priv fn ask_stop(mut a: Arena) {
     })
 }
 
-priv fn answer(mut a: Arena, is_yes: bool) {
+priv fn answer(mut a: Arena, is_yes: bool, now_ns: u64) {
     let question = std.mem.replace(mut a.question, .None)
     a.view.dialog = .None
     match question {
         .StopRace => { if is_yes { a.is_over = true } },
+        .Keep { slot } => {
+            if is_yes {
+                a.desk.push(.Keep { slot, tree: a.race.fighters[slot].stat.tree.clone() })
+                let label = a.race.fighters[slot].agent.label.clone()
+                a.say("putting $label's changes into your folder", now_ns)
+            }
+        },
         .None => (),
     }
 }
 
-/// Carries out a watching-mode command.
+/// Carries out a command. While a diff is open, moving around moves the diff.
 pub fn Arena.run_command(mut a: Arena, cmd: Command, now_ns: u64) {
+    if a.view.review.is_some() && run_review_command(mut a, cmd, now_ns) { return }
     let count = a.panes.len()
     let focus = a.view.focus
     match cmd {
@@ -185,9 +212,12 @@ pub fn Arena.run_command(mut a: Arena, cmd: Command, now_ns: u64) {
         .Scroll { rows } => a.panes[focus].term.scroll(.Delta(rows)),
         .ScrollPage { is_up } => a.panes[focus].term.scroll(if is_up { .PageUp } else { .PageDown }),
         .ScrollToEnd => a.panes[focus].term.scroll(.Bottom),
+        .ShowDiff => open_diff(mut a, focus),
+        .Keep => ask_keep(mut a, focus, now_ns),
         .Quit => ask_stop(mut a),
-        .Yes => answer(mut a, true),
-        .No => answer(mut a, false),
+        .CloseDiff | .NextFile | .PrevFile | .Sideways { .. } | .ScrollToStart => (),
+        .Yes => answer(mut a, true, now_ns),
+        .No => answer(mut a, false, now_ns),
     }
 }
 
@@ -195,6 +225,8 @@ pub fn Arena.run_command(mut a: Arena, cmd: Command, now_ns: u64) {
 pub fn Arena.on_key(mut a: Arena, k: KeyPress, now_ns: u64) {
     if a.view.dialog.is_some() {
         a.run_command(dialog_command(k), now_ns)
+    } else if a.view.review.is_some() {
+        a.run_command(review_command(k), now_ns)
     } else if !a.view.is_typing {
         a.run_command(watch_command(k), now_ns)
     } else if k.stops_typing() {
@@ -218,6 +250,11 @@ pub fn Arena.on_paste(mut a: Arena, text: str) {
 /// Handles one mouse event at a screen cell.
 pub fn Arena.on_mouse(mut a: Arena, kind: u8, button: u8, mods: u8, col: u64, row: u64, now_ns: u64) {
     if a.view.dialog.is_some() || is_too_small(a.cols, a.rows) { return }
+    if a.view.review.is_some() {
+        if kind == terminal.MOUSE_SCROLL_UP { a.run_command(.Scroll { rows: WHEEL_ROWS }, now_ns) }
+        if kind == terminal.MOUSE_SCROLL_DOWN { a.run_command(.Scroll { rows: -WHEEL_ROWS }, now_ns) }
+        return
+    }
     let hit = a.view.layout(a.cols, a.rows, a.panes.len()).pane_at(col, row)
     let is_click = kind == terminal.MOUSE_PRESS
     let .Some(p) = hit else {

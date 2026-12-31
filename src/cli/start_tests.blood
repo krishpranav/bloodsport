@@ -1,0 +1,45 @@
+namespace bloodsport
+
+priv fn plan_of(move check: Option<str>) -> Plan fails { BadInput } {
+    Plan { task: "fix it", check, setup: .None, agents: parse_agents("claude,codex", "fix it")? }
+}
+
+test "the briefing names the agents, the token cost and what's left out" {
+    let repo = Repo { root: "/r", head: "h", is_dirty: true }
+    let text = briefing(plan_of(move .Some("npm test"))?, repo)
+    assert text.contains("claude  vs  codex")
+    assert text.contains("npm test")
+    assert text.contains("tokens")
+    assert text.contains("uncommitted changes aren't included")
+    let clean = briefing(plan_of(move .None)?, Repo { is_dirty: false, ..repo })
+    assert !clean.contains("uncommitted")
+    assert clean.contains("you pick the winner")
+}
+
+test "only a clear yes or enter starts a race" {
+    for word in ["", "\n", "y\n", "Y", " yes \n"] { assert is_yes(word) }
+    for word in ["n", "no\n", "nope", "x", "yn"] { assert !is_yes(word) }
+}
+
+test "a missing or empty task is explained, and blank options count as absent" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let why = try { let _ = plan_race(.None, .Some("a=true,b=true"), .None, .None)?; "" } catch { BadInput { why } => why }
+        assert why.contains("say what the agents should do")
+        let p = plan_race(.Some("go"), .Some("a=true,b=true"), .Some("  "), .Some(""))?
+        assert p.check.is_none()
+        assert p.setup.is_none()
+    }
+}
+
+test "the summary names the winner, what was kept and where everyone's work is" {
+    let race = sample_race(.Some("make test"))
+    race.fighters[1].verdict = .Passed
+    race.fighters[1].passed_tree = "tree"
+    race.fighters[1].finish_ns = .Some(83 * NS_PER_SEC)
+    let text = summary(RaceEnd { race, kept: .Some(1) }, [.Some("c1"), .None], ["codex's work couldn't be saved"])
+    assert text.contains("codex won in 01:23.0")
+    assert text.contains("codex's changes are in your folder")
+    assert text.contains("git show refs/bloodsport/")
+    assert text.contains("codex  no changes")
+    assert text.contains("couldn't be saved")
+}

@@ -69,10 +69,8 @@ test "two agents share a wide screen evenly and stack on a narrow one" {
 test "panes beside each other never differ by more than one cell" {
     for cols: u64 in 117..=300 {
         let l = Layout.compute(cols, 40, 3, .None)
-        if l.panes[0].title.y == l.panes[2].title.y {
-            for a in l.panes {
-                for b in l.panes { assert a.body.w <= b.body.w + 1 }
-            }
+        for a in l.panes {
+            for b in l.panes { assert a.title.y != b.title.y || a.body.w <= b.body.w + 1 }
         }
     }
 }

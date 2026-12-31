@@ -32,7 +32,7 @@ pub fn Corner.hex(c: Corner) -> u32 {
 /// Fixed colours, as `0xRRGGBB`.
 pub const INK: u32 = 0xE8EAF0
 pub const INK_MUTED: u32 = 0x9AA1B2
-pub const INK_FAINT: u32 = 0x5D6475
+pub const INK_FAINT: u32 = 0x808798
 pub const GROUND: u32 = 0x0B0C10
 pub const SURFACE: u32 = 0x12141A
 pub const RAISED: u32 = 0x1B1E27

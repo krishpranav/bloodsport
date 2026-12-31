@@ -4,12 +4,42 @@ namespace bloodsport
 
 /// Shortest time between frames.
 priv const FRAME_NS: u64 = 16_000_000
+/// Shortest time between frames when the user pressed something.
+priv const INPUT_FRAME_NS: u64 = 4_000_000
 /// How often the clock and spinners move and exits are noticed.
 priv const TICK_NS: u64 = 100_000_000
 /// Most events handled before the screen gets a turn, so a flood can't freeze it.
 priv const EVENTS_PER_TURN: u64 = 512
 /// Events that may wait before readers pause, which pauses the agent's output in turn.
 priv const EVENT_QUEUE: u64 = 256
+
+/// The channels between the main loop and its workers.
+pub linear struct Lines {
+    events: std.sync.Channel<Event>,
+    /// Background jobs, one channel per agent.
+    orders: Vec<std.sync.Channel<JobOrder>>,
+    desk: std.sync.Channel<DeskOrder>,
+}
+
+priv fn Lines.new(count: u64) -> Lines {
+    let orders = Vec.new_linear<std.sync.Channel<JobOrder>>()
+    for _ in 0..count { orders.push_linear(std.sync.Channel.new<JobOrder>(4)) }
+    Lines { events: std.sync.Channel.new<Event>(EVENT_QUEUE), orders, desk: std.sync.Channel.new<DeskOrder>(8) }
+}
+
+/// Tells every worker the race is over.
+priv fn Lines.close_all(l: Lines) {
+    l.events.close()
+    l.desk.close()
+    for o in l.orders { o.close() }
+}
+
+priv fn Lines.release(move l: Lines) {
+    let Lines { events, orders, desk } = move l
+    std.sync.Channel.release(move events)
+    std.sync.Channel.release(move desk)
+    Vec.drain_with(move orders) { move o => std.sync.Channel.release(move o) }
+}
 
 /// Environment for agents: a plain, capable terminal, without traces of the one outside.
 priv fn agent_env() -> pty.EnvPolicy {
@@ -67,7 +97,7 @@ priv fn flush_outbox(mut p: pty.Pty, mut l: Link) needs { pty.PtySys, std.os.Lib
 }
 
 /// Carries out what the arena decided: input, resizes, exits and background jobs.
-priv fn apply_arena(mut a: Arena, mut ptys: Vec<pty.Pty>, orders: Vec<std.sync.Channel<JobOrder>>, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+priv fn apply_arena(mut a: Arena, mut ptys: Vec<pty.Pty>, lines: Lines, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
     for slot: u64 in 0..ptys.len() {
         if a.links[slot].new_size is .Some(size) {
             a.links[slot].new_size = .None
@@ -81,8 +111,9 @@ priv fn apply_arena(mut a: Arena, mut ptys: Vec<pty.Pty>, orders: Vec<std.sync.C
     }
     for due in move a.due_jobs(now_ns) {
         let (slot, order) = move due
-        let _ = orders[slot].try_send(move order)
+        let _ = lines.orders[slot].try_send(move order)
     }
+    for order in move std.mem.replace(mut a.desk, []) { let _ = lines.desk.try_send(move order) }
 }
 
 /// Handles one decoded terminal event. Returns `false` for events that change nothing on screen.
@@ -128,7 +159,7 @@ needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
 }
 
 /// Runs the loop until the race is stopped or the terminal goes away.
-priv fn run_loop(mut a: Arena, mut ptys: Vec<pty.Pty>, mut host: terminal.Host, wake: terminal.WakeChannel, events: std.sync.Channel<Event>, orders: Vec<std.sync.Channel<JobOrder>>, started: u64)
+priv fn run_loop(mut a: Arena, mut ptys: Vec<pty.Pty>, mut host: terminal.Host, wake: terminal.WakeChannel, lines: Lines, started: u64)
 needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup, std.sys.Env } {
     let screen = terminal.Screen.from_caps(terminal.caps_from_env(), .Dark, a.cols.to_u16(), a.rows.to_u16())
     let frame = 0u64
@@ -137,12 +168,12 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
     let next_tick = started
     while !a.is_over && host.is_tty() {
         let handled = 0u64
-        while handled < EVENTS_PER_TURN && events.try_recv() is .Ok(ev) {
+        while handled < EVENTS_PER_TURN && lines.events.try_recv() is .Ok(ev) {
             a.on_event(move ev, std.perf.now_ns() - started)
             handled += 1
         }
         let now = std.perf.now_ns()
-        apply_arena(mut a, mut ptys, orders, now - started)
+        apply_arena(mut a, mut ptys, lines, now - started)
         if now >= next_tick {
             next_tick = now + TICK_NS
             is_stale = true
@@ -169,13 +200,18 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.
         if is_ready || (screen.esc_due != 0 && std.perf.now_ns() >= screen.esc_due) {
             if !read_input(mut a, mut screen, mut host, is_ready, at) { return }
             is_stale = true
+            // What the user does shows at once, not at the next regular frame.
+            next_frame = std.num.min(next_frame, next_frame + INPUT_FRAME_NS - FRAME_NS)
         }
         a.resize(screen.cols.to_u64(), screen.rows.to_u64(), at)
     }
 }
 
-/// Runs the race on the user's terminal and returns it as it stood at the end.
-pub fn run_race(move race: Race) -> Race
+/// A race that ended, and whose work the user kept.
+pub struct RaceEnd { pub race: Race, pub kept: Option<u64> }
+
+/// Runs the race on the user's terminal until it's stopped or someone's work is kept.
+pub fn run_race(move race: Race) -> RaceEnd
 needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { BadInput } {
     let host = terminal.Host.open()
     if !host.is_tty() {
@@ -184,7 +220,6 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.Pty
     }
     let size = host.size()
     let arena = Arena.new(move race, size.ws_col.to_u64(), size.ws_row.to_u64())
-    let count = arena.race.fighters.len()
     let ptys = start_agents(arena) catch {
         BadInput { why } => {
             let _ = terminal.Host.close(move host)
@@ -192,31 +227,39 @@ needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.Pty
         },
     }
     let wake = terminal.WakeChannel.open()
+    let lines = Lines.new(arena.race.fighters.len())
+    run_workers(mut arena, mut ptys, move host, wake, lines)
+    Vec.drain_with(move ptys) { move p => { let _ = p.kill_and_close() } }
+    lines.release()
+    terminal.WakeChannel.close(move wake)
+    RaceEnd { kept: arena.kept, race: arena.race }
+}
+
+/// Starts the workers, runs the loop, then stops them. Closes the terminal before waiting for
+/// anything, so the user has it back at once.
+priv fn run_workers(mut arena: Arena, mut ptys: Vec<pty.Pty>, move host: terminal.Host, wake: terminal.WakeChannel, lines: Lines)
+needs { terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     let waker = wake.waker()
-    let events = std.sync.Channel.new<Event>(EVENT_QUEUE)
-    let orders = Vec.new_linear<std.sync.Channel<JobOrder>>()
-    for _ in 0..count { orders.push_linear(std.sync.Channel.new<JobOrder>(4)) }
     let paths = [f.path.clone() for f in arena.race.fighters]
+    let root = arena.race.root.clone()
     let base = arena.race.base.clone()
     let check = arena.race.check.clone()
+    let patch = "${race_dir(root, arena.race.id)}/keep.patch"
+    let events = lines.events
+    let orders = lines.orders
+    let desk = lines.desk
     let started = std.perf.now_ns()
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for slot in 0..count {
+        for slot in 0..paths.len() {
             let fd = ptys[slot].wait_handle().as_raw_fd() ?? -1
             tasks.push_linear(fork { read_agent(slot, fd, events, waker) })
             tasks.push_linear(fork { run_jobs(slot, paths[slot], base, check, orders[slot], events, waker) })
         }
-        run_loop(mut arena, mut ptys, mut host, wake, events, orders, started)
-        // The user gets their terminal back before anything slow happens.
+        tasks.push_linear(fork { run_desk(root, base, patch, desk, events, waker) })
+        run_loop(mut arena, mut ptys, mut host, wake, lines, started)
         let _ = terminal.Host.close(move host)
-        events.close()
-        for o in orders { o.close() }
+        lines.close_all()
         Vec.drain_with(move tasks) { move t => std.tasks.Task.join_ok(move t) }
     }
-    Vec.drain_with(move ptys) { move p => { let _ = p.kill_and_close() } }
-    Vec.drain_with(move orders) { move o => std.sync.Channel.release(move o) }
-    std.sync.Channel.release(move events)
-    terminal.WakeChannel.close(move wake)
-    arena.race
 }
