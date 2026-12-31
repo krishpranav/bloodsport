@@ -1,0 +1,17 @@
+/// How many colours the screen really shows.
+namespace bloodsport
+
+/// `said` is what the terminal's name promises. Older versions of tmux call themselves `screen`,
+/// which promises 16 colours, but every tmux takes 256 and turns them into what the terminal around
+/// it can show.
+pub fn colors_shown(said: std.sys.ColorDepth, in_tmux: bool) -> std.sys.ColorDepth {
+    if in_tmux && said is .C16 { .C256 } else { said }
+}
+
+/// The terminal Bloodsport runs in.
+pub fn caps_here() -> terminal.Caps needs { std.sys.Env } {
+    let caps = terminal.caps_from_env()
+    let in_tmux = std.sys.Env.var("TMUX") is .Some(socket) && !socket.is_empty()
+    caps.color = colors_shown(caps.color, in_tmux)
+    caps
+}

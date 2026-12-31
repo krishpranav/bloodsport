@@ -161,7 +161,7 @@ needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
 /// Runs the loop until the race is stopped or the terminal goes away.
 priv fn run_loop(mut a: Arena, mut ptys: Vec<pty.Pty>, mut host: terminal.Host, wake: terminal.WakeChannel, lines: Lines, mut rec: Recorder, started: u64)
 needs { terminal.HostSys, terminal.TermWakeCtlSys, pty.PtySys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs } {
-    let screen = terminal.Screen.from_caps(terminal.caps_from_env(), .Dark, a.cols.to_u16(), a.rows.to_u16())
+    let screen = terminal.Screen.from_caps(caps_here(), .Dark, a.cols.to_u16(), a.rows.to_u16())
     a.view.can_ring = screen.look.depth is .Truecolor | .C256
     rec.seated(a.seat(), 0)
     let frame = 0u64

@@ -1,0 +1,16 @@
+namespace bloodsport
+
+test "tmux shows 256 colours even when it calls itself a plain screen" {
+    assert colors_shown(.C16, true) == .C256
+    assert colors_shown(.C256, true) == .C256
+    assert colors_shown(.Truecolor, true) == .Truecolor
+}
+
+test "a terminal outside tmux keeps the colours it says it has" {
+    assert colors_shown(.C16, false) == .C16
+    assert colors_shown(.C256, false) == .C256
+}
+
+test "no colour stays no colour, in tmux too" {
+    assert colors_shown(.Mono, true) == .Mono
+}

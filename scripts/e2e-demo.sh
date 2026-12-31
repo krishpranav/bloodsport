@@ -9,7 +9,9 @@ work=$(mktemp -d)
 sock=bloodsport-demo-$$
 export TMPDIR=$work XDG_DATA_HOME=$work/data
 
-mux() { tmux -L "$sock" -f /dev/null "$@"; }
+# The least a tmux says about its colours, here and in the pane below: older ones do this by themselves.
+echo 'set -g default-terminal screen' > "$work/tmux.conf"
+mux() { tmux -L "$sock" -f "$work/tmux.conf" "$@"; }
 screen() { mux capture-pane -t demo -p -J; }
 cleanup() { mux kill-server 2>/dev/null || true; rm -rf "$work"; }
 trap cleanup EXIT
@@ -25,7 +27,7 @@ expect() {
 
 mkdir "$work/empty"
 mux new-session -d -s demo -x 120 -y 34 -c "$work/empty" /bin/sh
-mux send-keys -t demo "clear; '$bin' demo; echo \"exit \$?\"" Enter
+mux send-keys -t demo "unset COLORTERM; clear; '$bin' demo; echo \"exit \$?\"" Enter
 expect "any key skips this" 50
 expect "ROUND 1" 80
 expect "✗ failed (2)" 120
